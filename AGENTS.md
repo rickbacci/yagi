@@ -40,6 +40,6 @@ python3 scripts/pre_review.py
 - Do not match the timeshift path in process args. The picture names that file too, and a match kills it.
 - Do not open `dvb://` for the picture. The PiP plays the pause dump so pause can seek.
 - Recording the tower you are watching copies its dump. Leaving that tower hands the dump to the recording. Otherwise live prefers tuner 0 and other work prefers tuner 1.
-- Window class `yagi` is float, pin, 16:9, bottom-right, height `monitor/3`. Super+F unpins, then fullscreen.
+- Window class `yagi` is float, 16:9, bottom-right, height `monitor/3`. The Hyprland window rule must not use `pin = true`.
 
-Hardware and data rules above stay. Other choices can change when the reason is said first. See `DESIGN.md`.
+Hardware and data rules above stay. See `DESIGN.md`.
