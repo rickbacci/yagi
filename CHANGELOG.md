@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.8
+
+- A capture that reaches its deadline stops reading, even when a descendant still holds the pipe open. The drain is non-blocking and uses the time still left.
+- Cleanup reads `/proc/<pid>/stat` as bytes and takes the fields after the last `)`. A process name that is not UTF-8 cannot abort that sweep.
+- Descendants that were signaled are reaped by the capture process. A zombie is gone before capture returns when the container's PID 1 does not wait.
+
 ## 0.1.7
 
 - Scan, the Guide read, and the adapter check talk to the tuner directly. A new install is plugin add, enable, put it on the bar, and restart the shell.
