@@ -50,6 +50,13 @@ def capture(
     stderr = bytearray()
     deadline = time.monotonic() + max(0.0, float(timeout))
     timed_out = False
+    for pipe in (proc.stdout, proc.stderr):
+        if pipe is None:
+            continue
+        try:
+            os.set_blocking(pipe.fileno(), False)
+        except OSError:
+            pass
     try:
         pipes = [proc.stdout, proc.stderr]
         while pipes:
@@ -62,9 +69,12 @@ def capture(
             readable, _, _ = select.select(pipes, [], [], wait)
             if not readable:
                 if proc.poll() is not None:
-                    # The child is gone. Drain whatever select has not reported yet.
-                    _drain(proc.stdout, stdout, stop_at)
-                    _drain(proc.stderr, stderr, stop_at)
+                    # The child is gone. A descendant may still hold the write
+                    # end, so this drain stops at the same deadline.
+                    late = _drain(proc.stdout, stdout, stop_at, deadline)
+                    late = _drain(proc.stderr, stderr, stop_at, deadline) or late
+                    if late:
+                        timed_out = True
                     break
                 continue
             for pipe in readable:
@@ -75,6 +85,8 @@ def capture(
                     continue
                 try:
                     chunk = os.read(pipe.fileno(), 65536)
+                except BlockingIOError:
+                    continue
                 except OSError:
                     chunk = b""
                 if not chunk:
@@ -89,27 +101,34 @@ def capture(
         overflow = len(stdout) > limit or len(stderr) > limit
         # A child that already exited keeps its status. Kill only sweeps
         # descendants, or a child that is still producing bytes.
+        # The wait is capped by the same deadline as the drain.
         if not timed_out and not overflow and proc.poll() is None:
-            try:
-                proc.wait(timeout=0.2)
-            except subprocess.TimeoutExpired:
-                pass
-    finally:
-        _kill_group(proc)
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe is not None:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
                 try:
-                    pipe.close()
-                except OSError:
+                    proc.wait(timeout=min(0.2, remaining))
+                except subprocess.TimeoutExpired:
                     pass
+    finally:
+        # Close our pipe ends even when stopping the group fails, so a bad
+        # process name cannot leave the read side open or skip the reap.
         try:
-            proc.wait(timeout=1)
-        except subprocess.TimeoutExpired:
             _kill_group(proc)
+        finally:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
             try:
                 proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
-                pass
+                _kill_group(proc)
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
 
     out = bytes(stdout[:limit])
     err = bytes(stderr[:limit])
@@ -124,18 +143,51 @@ def capture(
     return result
 
 
-def _drain(pipe, buf: bytearray, stop_at: int) -> None:
+def _drain(pipe, buf: bytearray, stop_at: int, deadline: float) -> bool:
+    """Read until EOF, the cap, or the deadline.
+
+    True means the deadline stopped the read. The caller closes the pipe.
+    A blocking read is not enough: after the direct child exits, a
+    descendant can still hold the write end, and EOF never arrives.
+    """
     if pipe is None or len(buf) >= stop_at:
-        return
+        return False
+    try:
+        fd = pipe.fileno()
+    except OSError:
+        return False
+    try:
+        os.set_blocking(fd, False)
+    except OSError:
+        pass
     while len(buf) < stop_at:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
         try:
-            chunk = os.read(pipe.fileno(), 65536)
+            readable, _, _ = select.select([fd], [], [], remaining)
+        except InterruptedError:
+            continue
         except OSError:
-            return
+            return False
+        if not readable:
+            if time.monotonic() >= deadline:
+                return True
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            continue
+        except InterruptedError:
+            continue
+        except OSError:
+            return False
         if not chunk:
-            return
+            return False
         room = stop_at - len(buf)
-        buf.extend(chunk[:room])
+        if room > 0:
+            buf.extend(chunk[:room])
+    return False
 
 
 def _killpg_if_not_ours(pgid: int) -> None:
@@ -226,11 +278,13 @@ def _proc_ids():
         if not entry.name.isdigit():
             continue
         try:
-            with open(f"/proc/{entry.name}/stat", encoding="utf-8") as handle:
+            # comm is raw bytes and is not always UTF-8. The fields after
+            # the last ")" are what cleanup needs.
+            with open(f"/proc/{entry.name}/stat", "rb") as handle:
                 stat = handle.read()
         except OSError:
             continue
-        end = stat.rfind(")")
+        end = stat.rfind(b")")
         if end < 0:
             continue
         fields = stat[end + 2:].split()
