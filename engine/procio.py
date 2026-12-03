@@ -9,12 +9,17 @@ that the child had more, and then signals the whole process group.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import select
 import signal
 import subprocess
 import time
 from typing import Mapping, Optional, Sequence
+
+# Orphaned descendants are reparented here instead of to PID 1, so capture
+# can wait for the zombies it just killed. A container's PID 1 often does not.
+_PR_SET_CHILD_SUBREAPER = 36
 
 
 def capture(
@@ -112,8 +117,10 @@ def capture(
     finally:
         # Close our pipe ends even when stopping the group fails, so a bad
         # process name cannot leave the read side open or skip the reap.
+        _set_subreaper(True)
+        killed = []
         try:
-            _kill_group(proc)
+            killed = _kill_group(proc)
         finally:
             for pipe in (proc.stdout, proc.stderr):
                 if pipe is not None:
@@ -124,11 +131,15 @@ def capture(
             try:
                 proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
-                _kill_group(proc)
+                killed.extend(_kill_group(proc))
                 try:
                     proc.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     pass
+            # The direct child is reaped above. Its descendants are zombies
+            # parented to us now, and kill(pid, 0) is still true until we wait.
+            _reap(killed)
+            _set_subreaper(False)
 
     out = bytes(stdout[:limit])
     err = bytes(stderr[:limit])
@@ -203,7 +214,50 @@ def _killpg_if_not_ours(pgid: int) -> None:
         pass
 
 
-def _kill_group(proc: subprocess.Popen) -> None:
+def _set_subreaper(enable: bool) -> None:
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl(_PR_SET_CHILD_SUBREAPER, int(enable), 0, 0, 0)
+    except (OSError, AttributeError):
+        return
+
+
+def _reap(pids) -> None:
+    """Collect zombies we killed.
+
+    SIGKILL is not instant, and the kernel reparents the child to us only
+    after its parent is gone. One non-blocking wait can run before either
+    of those, and the zombie then stays visible to kill(pid, 0).
+    """
+    pending = []
+    for pid in pids:
+        if pid and pid > 1 and pid != os.getpid():
+            pending.append(pid)
+    deadline = time.monotonic() + 0.5
+    while pending:
+        still = []
+        for pid in pending:
+            try:
+                got, _status = os.waitpid(pid, os.WNOHANG)
+            except OSError:
+                got = -1
+            if got > 0:
+                continue
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except OSError:
+                still.append(pid)
+                continue
+            still.append(pid)
+        pending = still
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+
+
+def _kill_group(proc: subprocess.Popen) -> list:
     """Stop this child and every process it started.
 
     Descendants are stopped by pid first, so a background job that left
@@ -211,9 +265,10 @@ def _kill_group(proc: subprocess.Popen) -> None:
     go through _killpg_if_not_ours. A child that stayed in our session
     is stopped by pid only.
     """
+    killed = []
     pid = proc.pid
     if not pid or pid <= 1 or pid == os.getpid():
-        return
+        return killed
     my_sid = os.getsid(0)
     sid = getattr(proc, "_yagi_sid", None)
     if not sid:
@@ -222,18 +277,19 @@ def _kill_group(proc: subprocess.Popen) -> None:
         except OSError:
             sid = None
     for child in _descendants(pid):
-        if child <= 1 or child == os.getpid():
+        if child <= 1 or child == os.getpid() or child == pid:
             continue
         try:
             os.kill(child, signal.SIGKILL)
         except OSError:
             pass
+        killed.append(child)
     if sid and sid > 1 and sid != my_sid:
         for _pid, _ppid, pgrp, session in _proc_ids():
             if session == sid:
                 _killpg_if_not_ours(pgrp)
         for other, _ppid, pgrp, session in _proc_ids():
-            if session != sid or other <= 1 or other == os.getpid():
+            if session != sid or other <= 1 or other == os.getpid() or other == pid:
                 continue
             if pgrp == os.getpgrp():
                 continue
@@ -241,7 +297,9 @@ def _kill_group(proc: subprocess.Popen) -> None:
                 os.kill(other, signal.SIGKILL)
             except OSError:
                 pass
+            killed.append(other)
     _kill_pid(proc)
+    return killed
 
 
 def _kill_pid(proc: subprocess.Popen) -> None:
@@ -267,6 +325,29 @@ def _children(pid: int) -> list:
     return found
 
 
+def _read_proc_file(path: str) -> bytes:
+    """Read one /proc file. Its size is reported as 0, so this does not use buffered IO."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return b""
+    try:
+        chunks = []
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                return b""
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if len(chunks) > 8:
+                break
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def _proc_ids():
     """pid, ppid, pgrp, session for each live process."""
     rows = []
@@ -277,22 +358,23 @@ def _proc_ids():
     for entry in entries:
         if not entry.name.isdigit():
             continue
-        try:
-            # comm is raw bytes and is not always UTF-8. The fields after
-            # the last ")" are what cleanup needs.
-            with open(f"/proc/{entry.name}/stat", "rb") as handle:
-                stat = handle.read()
-        except OSError:
+        stat = _read_proc_file(f"/proc/{entry.name}/stat")
+        if not stat:
             continue
+        # comm can contain spaces and ")". The numeric fields start after
+        # the last ")". They are ASCII; the name itself is not decoded.
         end = stat.rfind(b")")
-        if end < 0:
+        if end < 0 or end + 2 >= len(stat):
             continue
         fields = stat[end + 2:].split()
-        # state ppid pgrp session
+        # state, ppid, pgrp, session
         if len(fields) < 4:
             continue
         try:
-            rows.append((int(entry.name), int(fields[1]), int(fields[2]), int(fields[3])))
+            ppid = int(fields[1])
+            pgrp = int(fields[2])
+            session = int(fields[3])
         except ValueError:
             continue
+        rows.append((int(entry.name), ppid, pgrp, session))
     return rows
