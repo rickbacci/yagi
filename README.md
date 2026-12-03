@@ -230,7 +230,7 @@ The version lives only in `manifest.json`. Pushing a tag `v` plus that version r
 Check the tag locally before pushing it. This does not create a tag or a release:
 
 ```bash
-python3 scripts/check-release-tag.py v0.1.7
+python3 scripts/check-release-tag.py v0.1.8
 python3 scripts/check-release-tag.py --notes
 ```
 

@@ -166,15 +166,15 @@ class TestReleaseTag(unittest.TestCase):
         import sys
 
         script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "check-release-tag.py")
-        good = subprocess.run([sys.executable, script, "v0.1.7"], capture_output=True, text=True, timeout=30)
+        good = subprocess.run([sys.executable, script, "v0.1.8"], capture_output=True, text=True, timeout=30)
         bad = subprocess.run([sys.executable, script, "v9.9.9"], capture_output=True, text=True, timeout=30)
         notes = subprocess.run([sys.executable, script, "--notes"], capture_output=True, text=True, timeout=30)
         self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
-        self.assertIn("v0.1.7 matches manifest.json", good.stdout)
+        self.assertIn("v0.1.8 matches manifest.json", good.stdout)
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("does not match manifest.json", bad.stdout)
         self.assertEqual(notes.returncode, 0, notes.stderr)
-        self.assertIn("yagi install", notes.stdout.lower())
+        self.assertIn("deadline", notes.stdout.lower())
 
 
 if __name__ == "__main__":
