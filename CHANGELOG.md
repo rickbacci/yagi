@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9
+
+- The checkout no longer includes agent instructions, the Cursor ignore list, or a setup hook. `scripts/dev-setup.sh` remains the explicit opt-in for a developer machine.
+
 ## 0.1.8
 
 - A capture that reaches its deadline stops reading, even when a descendant still holds the pipe open. The drain is non-blocking and uses the time still left.

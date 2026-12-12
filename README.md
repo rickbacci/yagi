@@ -178,7 +178,7 @@ omarchy restart shell
 
 `omarchy plugin validate` the git root. Validating the symlink under `~/.config/omarchy/plugins/` fails because that path is a symlink.
 
-`scripts/dev-setup.sh` is opt-in. It installs python3, luajit (also available as `lua`), psmisc (`fuser`), nodejs, ffmpeg, mpv, procps, jq, Qt 6's `qmltestrunner` and `qmllint` with the Quick modules, and `ruff`, and it enables linger so the user manager exists. Run it when you mean to. The automatic setup hook is `scripts/setup-test-env.sh`, which only checks that those tools are already on `PATH`. It does not install packages or enable linger.
+`scripts/dev-setup.sh` is the explicit opt-in. It installs python3, luajit (also available as `lua`), psmisc (`fuser`), nodejs, ffmpeg, mpv, procps, jq, Qt 6's `qmltestrunner` and `qmllint` with the Quick modules, and `ruff`, and it enables linger so the user manager exists. Run it when you mean to.
 
 The bar and the picture find `bin/yagi` beside the plugin. `PATH` is only for typing `yagi` in a terminal. `python3 bin/yagi` always runs the script you name. Watch, pause, record-now, scan, and the Guide do not need `install`. `install` publishes `HEAD` to `$XDG_DATA_HOME/yagi/current`, or to `~/.local/share/yagi/current` when `XDG_DATA_HOME` is unset, and starts the record timer. That timer runs the published copy, not the working tree. If it is already on, a plugin update is enough. The timer publishes the new commit on a later tick.
 
@@ -230,7 +230,7 @@ The version lives only in `manifest.json`. Pushing a tag `v` plus that version r
 Check the tag locally before pushing it. This does not create a tag or a release:
 
 ```bash
-python3 scripts/check-release-tag.py v0.1.8
+python3 scripts/check-release-tag.py v0.1.9
 python3 scripts/check-release-tag.py --notes
 ```
 

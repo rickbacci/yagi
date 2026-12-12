@@ -34,4 +34,4 @@ No `Panel.qml`. The flyout is `BarWidget.qml`’s `KeyboardPanel`. The widget ro
 
 **Picture IDs.** Live TV is always the whole tower, so a missing ID never stops the picture. A recording is one station. A station whose lineup still has no video or audio ID records the whole tower once, and a live dump of it learns them too. Those IDs are saved, and the next recording of that station is just that station. A whole-tower recording plays its own station by program id. You do not walk the lineup to fill them in.
 
-Repo rules: `AGENTS.md`. Agent how-to: `skills/yagi/SKILL.md`. Install: `README.md`. Hardware: `HARDWARE_AND_TROUBLESHOOTING.md`.
+Agent how-to: `skills/yagi/SKILL.md`. Install: `README.md`. Hardware: `HARDWARE_AND_TROUBLESHOOTING.md`.

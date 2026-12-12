@@ -1,6 +1,5 @@
 #!/bin/bash
-# Automatic setup. Cursor runs this from .cursor/environment.json.
-# It only checks which tools are already on PATH.
+# Checks which tools are already on PATH.
 # A developer who wants packages and a user manager runs scripts/dev-setup.sh on purpose.
 set -euo pipefail
 
