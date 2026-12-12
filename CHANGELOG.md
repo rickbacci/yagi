@@ -2,7 +2,7 @@
 
 ## 0.1.9
 
-- The checkout no longer includes agent instructions or a setup hook. `scripts/dev-setup.sh` remains the explicit opt-in for a developer machine.
+- The checkout no longer includes agent instructions, the Cursor ignore list, or a setup hook. `scripts/dev-setup.sh` remains the explicit opt-in for a developer machine.
 
 ## 0.1.8
 

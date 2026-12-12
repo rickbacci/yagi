@@ -72,7 +72,7 @@ ALLOW_FILES = frozenset({
 _DENY = re.compile(
     r"^AGENTS\.md$|(^|/)\.cursor(/|$)|^\.github(/|$)|^scripts(/|$)"
     r"|^tests(/|$)|^githooks(/|$)|^skills(/|$)|^\.gitignore$"
-    r"|^\.cursorignore$|(^|/)\.env($|\.)|(^|/)id_rsa($|\.)"
+    r"|(^|/)\.env($|\.)|(^|/)id_rsa($|\.)"
     r"|\.(pem|p12|key)$|(^|/)credentials([^/]|$)|(^|/)secrets?(/|$)"
     r"|dev-setup|(^|/)setup[^/]*\.sh$",
     re.IGNORECASE,
