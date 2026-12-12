@@ -1,9 +1,8 @@
 #!/bin/bash
-# Opt-in developer setup. Cursor does not run this.
+# Opt-in developer setup. A person runs this on purpose.
 #
 # Packages, sudo, and loginctl linger belong here because a person chose to
-# run the script. The automatic install hook is scripts/setup-test-env.sh,
-# which only checks what is already on PATH.
+# run the script.
 # Idempotent. Safe to re-run.
 set -euo pipefail
 

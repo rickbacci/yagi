@@ -9,7 +9,7 @@ description: >
 
 # Yagi
 
-CLI `yagi` (`PATH` or `bin/`). Rules: `AGENTS.md`. Design: `DESIGN.md`.
+CLI `yagi` (`PATH` or `bin/`). Design: `DESIGN.md`.
 
 **Tuners** are one pool (`engine/pool.py`): live prefers 0, work prefers 1, a Guide update gives way. `yagi status` shows both.
 
