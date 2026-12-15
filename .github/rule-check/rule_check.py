@@ -226,7 +226,58 @@ def pr_context(args):
             number = event["issue"]["number"]
     if not repo or not number:
         raise GhError("need --repo and --pr, or a pull_request / issue_comment event")
-    return {"repo": repo, "number": int(number), "pr": gh_api(f"repos/{repo}/pulls/{number}")}
+    pr = gh_api(f"repos/{repo}/pulls/{number}")
+    pinned, base = pinned_head(args, pr)
+    return {"repo": repo, "number": int(number), "pr": pr, "pinned": pinned, "base": base}
+
+
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+def event_pull_request():
+    """The pull_request object of the triggering event, or {} (an issue_comment event has none)."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if path and Path(path).is_file():
+        try:
+            return json.loads(Path(path).read_text()).get("pull_request") or {}
+        except (OSError, ValueError, AttributeError):
+            return {}
+    return {}
+
+
+def pinned_head(args, pr):
+    """(head, base): the commit this run checks, and the base commit its diff starts from.
+
+    The head is --head (the workflow passes github.event.pull_request.head.sha), else the head in
+    the pull_request_target event, else the pull request's head as read now (an issue_comment run,
+    or a local run). Either way it is fixed before any file is read, and the files and commits are
+    read at that commit, not from the pull request's current state. Marketplace review, Dec 15, 2026."""
+    event_pr = event_pull_request()
+    head = (getattr(args, "head", None) or "").strip().lower()
+    if not head:
+        head = ((event_pr.get("head") or {}).get("sha") or "").lower()
+    if not head:
+        head = ((pr.get("head") or {}).get("sha") or "").lower()
+    if not SHA40.match(head):
+        raise GhError(f"the head to check is {head or 'missing'}, not a 40-character commit sha")
+    base = ((event_pr.get("base") or {}).get("sha") or (pr.get("base") or {}).get("sha") or "").lower()
+    if not SHA40.match(base):
+        raise GhError("the pull request's base commit is unknown, so its diff cannot be pinned")
+    return head, base
+
+
+def pinned_changes(repo, base, head):
+    """(files, commits) of base...head from the compare API, which is fixed by the two commits.
+
+    The pull request's /files and /commits endpoints show its current head, which can move while
+    the run is queued or reading. Compare lists at most 300 files and 250 commits; a longer diff
+    is refused as not checked rather than checked in part."""
+    cmp = gh_api(f"repos/{repo}/compare/{base}...{head}")
+    files, commits = cmp.get("files") or [], cmp.get("commits") or []
+    if len(files) >= 300 or cmp.get("total_commits", len(commits)) > len(commits):
+        raise GhError(f"the diff {base[:10]}...{head[:10]} is too long for one compare response "
+                      f"({len(files)} files, {cmp.get('total_commits', len(commits))} commits)")
+    return files, commits
 
 
 def check_pr(ctx, root=Path(".")):
@@ -235,8 +286,7 @@ def check_pr(ctx, root=Path(".")):
     body = pr.get("body") or ""
     pr_url = pr.get("html_url", "")
     bot_pr = is_dependabot((pr.get("user") or {}).get("login", ""))
-    files = gh_api(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True)
-    commits = gh_api(f"repos/{repo}/pulls/{number}/commits?per_page=100", paginate=True)
+    files, commits = pinned_changes(repo, ctx["base"], ctx["pinned"])
     comments = gh_api(f"repos/{repo}/issues/{number}/comments?per_page=100", paginate=True)
     review_comments = gh_api(f"repos/{repo}/pulls/{number}/comments?per_page=100", paginate=True)
     all_comments = comments + review_comments
@@ -380,12 +430,33 @@ def run_pr(args):
         if ctx.get("skip"):
             print("rule check: " + ctx["skip"] + "; nothing to check")
             return 0
+        checked = ctx["pinned"]
+        current = ((ctx["pr"].get("head") or {}).get("sha") or "").lower()
+        if current != checked:
+            # A newer push has its own run. Checking the old commit now could only produce a
+            # stale result, so this run stops as not checked.
+            print(f"NOT CHECKED: the pull request head is {current or 'unknown'}, not the commit this run "
+                  f"was started for, {checked}")
+            return 2
         results = check_pr(ctx)
+        checked = ctx["pinned"]
+        print(f"Playbook rule check (PR mode) for {ctx['repo']}#{ctx['number']} at {checked}")
+        print(f"CHECKED_HEAD: {checked}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write(f"Rule check checked head `{checked}` of {ctx['repo']}#{ctx['number']}.\n")
+        # The head must still be the checked commit, or this result would be credited to a
+        # commit whose files were not the ones checked (or checked files that are no longer the head).
+        now = ((gh_api(f"repos/{ctx['repo']}/pulls/{ctx['number']}").get("head") or {}).get("sha") or "").lower()
+        if now != checked:
+            print(f"NOT CHECKED: the pull request head moved from {checked} to {now or 'an unknown commit'} "
+                  "while the rule check ran")
+            return 2
     except GhError as e:
         print(f"NOT CHECKED: {e}")
         return 2
     fails = 0
-    print(f"Playbook rule check (PR mode) for {ctx['repo']}#{ctx['number']} at {ctx['pr']['head']['sha']}")
     for r in sorted(results, key=lambda r: r.rule):
         tag = {PASS: "PASS", FAIL: "FAIL", FLAG: "FLAG", SKIP: "N/A"}[r.status]
         link = f" ({r.link})" if r.link and r.status in (FAIL, FLAG) else ""
@@ -428,7 +499,7 @@ def prs_merged_this_week(repos, now):
 
 
 def behavior_score():
-    """(passing, total) of the 4 behavior tests; a test with no saved answer counts as not run."""
+    """(passing, total) of the behavior tests; a test with no saved answer counts as not run."""
     path = HERE.parent.parent / "behavior-tests" / "run.py"
     if not path.is_file():
         return 0, 0
@@ -881,6 +952,7 @@ def main(argv=None):
     p = sub.add_parser("pr", help="CI mode on one pull request")
     p.add_argument("--repo")
     p.add_argument("--pr", type=int)
+    p.add_argument("--head", help="the 40-character head commit to check (CI passes github.event.pull_request.head.sha)")
     d = sub.add_parser("daily", help="daily audit")
     d.add_argument("--since", help="YYYY-MM-DD (midnight ET) or an ISO time; default last 24 hours")
     d.add_argument("--repos", help="comma-separated owner/name list")
