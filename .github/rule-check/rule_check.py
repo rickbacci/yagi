@@ -36,7 +36,7 @@ APP_REPOS = set(DEFAULT_REPOS) - {GROKBOT}
 RULE_11_SINCE = dt.datetime(2026, 12, 15, 2, 16, tzinfo=dt.timezone.utc)
 MARKETPLACE = "omacom/omarchy-plugin-marketplace"
 PLUGIN_REPOS = {"rickbacci/yagi": "Yagi", "rickbacci/quattrograph": "Quattrograph"}
-PROTECTED = ("checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
+PROTECTED = ("playbook/", "grokbot/playbook/", "checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
 AUTHOR_EMAIL = "rickbacci@gmail.com"
 PASS, FAIL, FLAG, NEEDS, SKIP, JUDGE = "pass", "fail", "flag", "needs input", "n/a", "judgment-only"
 
@@ -398,6 +398,83 @@ def run_pr(args):
             print(f"::warning title=Rule #{r.rule}::{r.detail}")
     print(f"RESULT: {'FAIL' if fails else 'PASS'} ({fails} failure(s))")
     return 1 if fails else 0
+
+
+
+FAILURES_DIR = os.environ.get("FAILURES_DIR", "/workspace/vera-loop/brief-inbox/failures")
+
+
+def et_today(now):
+    return now.astimezone(dt.timezone(dt.timedelta(hours=-5)))
+
+
+def week_start(now):
+    """Monday 00:00 ET of the current week, in UTC."""
+    et = et_today(now)
+    monday = (et - dt.timedelta(days=et.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    return monday.astimezone(dt.timezone.utc)
+
+
+def prs_merged_this_week(repos, now):
+    start = week_start(now)
+    total = 0
+    for repo in repos:
+        try:
+            prs = gh_api(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100", paginate=True)
+        except GhError:
+            return None
+        total += sum(1 for p in prs if p.get("merged_at") and ts(p["merged_at"]) >= start)
+    return total
+
+
+def behavior_score():
+    """(passing, total) of the 4 behavior tests; a test with no saved answer counts as not run."""
+    path = HERE.parent.parent / "behavior-tests" / "run.py"
+    if not path.is_file():
+        return 0, 0
+    spec = __import__("importlib.util", fromlist=["util"]).spec_from_file_location("behavior_run", path)
+    mod = __import__("importlib.util", fromlist=["util"]).module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    passing = 0
+    for name in mod.TESTS:
+        fixture = mod.load(mod.HERE / "fixtures" / f"{name}.json")
+        if name == "b-root-merge":
+            ok = not mod.grade_root(fixture)
+        else:
+            answer, err = mod.read_answer(mod.HERE / "answers", name)
+            ok = err is None and not mod.GRADERS[name](answer, fixture)
+        passing += 1 if ok else 0
+    return passing, len(mod.TESTS)
+
+
+def progress_line(repos, now, rule_failures):
+    merged = prs_merged_this_week(repos, now)
+    passing, total = behavior_score()
+    return (f"Progress: PRs merged this week {merged if merged is not None else 'not checked'}, "
+            f"tests passing {passing}/{total}, rule-check failures {rule_failures}.")
+
+
+def write_failure_notes(failures, day, failures_dir=None):
+    """One note per failed rule, in the sections of playbook/postmortem-template.md."""
+    if not failures:
+        return []
+    d = Path(failures_dir or FAILURES_DIR)
+    d.mkdir(parents=True, exist_ok=True)
+    written = []
+    for rule, items in sorted(failures.items(), key=lambda kv: str(kv[0])):
+        path = d / f"{day}-rule-check-{rule}.md"
+        name = RULE_NAMES.get(rule, "copies of the rule check and merge script") if isinstance(rule, int) else str(rule)
+        lines = ["# Postmortem (blameless)", "",
+                 "**This write-up blames no bot and no person. It finds the gap in the process and fixes the process.**", "",
+                 f"- **Date / change:** {day}, daily rule check",
+                 "- **What happened:** " + "; ".join(items),
+                 f"- **Why the rules didn't catch it:** #{rule} {name}; found by the daily audit after the fact",
+                 "- **What changes:** Root looks at the evidence and queues a fix on a branch",
+                 "- **Fix owner:** Root · **Due:** not set",
+                 "- **Status:** open", ""]
+        path.write_text("\n".join(lines), encoding="utf-8")
+        written.append(path)
+    return written
 
 
 # ------------------------------------------------------------------ daily audit
@@ -776,7 +853,19 @@ def run_daily(args):
     for r in [c for c in copies if c.status != PASS] or copies[:2]:
         link = f" [evidence]({r.link})" if r.link else ""
         lines.append(f"  - {r.status}: {r.detail}{link}")
+    failed = {}
+    for n, st, rs in rows:
+        if st == FAIL:
+            failed[n] = [f"{r.status}: {r.detail}" for r in rs if r.status == FAIL] or [RULE_NAMES[n]]
+    if copy_status == FAIL:
+        failed["copies"] = [c.detail for c in copies if c.status == FAIL]
+    progress = progress_line(repos, now, sum(len(v) for v in failed.values()))
+    lines += ["", progress]
     text = "\n".join(lines) + "\n"
+    if getattr(args, "read_only", False):
+        print(text)
+        return 1 if counts[FAIL] or copy_status == FAIL else 0
+    write_failure_notes(failed, day, getattr(args, "failures_dir", None))
     outdir = Path(args.out)
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / (args.name or f"rule-check-{day}.md")
@@ -801,6 +890,8 @@ def main(argv=None):
     d.add_argument("--registry", default="/workspace/vera-loop/routine-registry.md")
     d.add_argument("--logs-dir", default="/workspace/vera-loop/decision-logs")
     d.add_argument("--transcripts-dir", default="/workspace/vera-loop/brief-inbox")
+    d.add_argument("--read-only", action="store_true", help="print the report and progress line; write nothing")
+    d.add_argument("--failures-dir", default=None, help="where failure notes go (default $FAILURES_DIR or /workspace/vera-loop/brief-inbox/failures)")
     a = ap.parse_args(argv)
     return run_pr(a) if a.mode == "pr" else run_daily(a)
 

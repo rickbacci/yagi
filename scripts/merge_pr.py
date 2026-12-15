@@ -8,8 +8,8 @@ Refuses unless all of these hold:
   skipped and neutral do not), and a check run named "rule-check" exists and succeeded;
 - the latest "Argus review:" verdict is an unedited APPROVE whose "Head checked:" line
   names the current head, posted by the login in VERDICT_LOGIN;
-- in rickbacci/grokbot-sync, a pull request that touches checks/, .github/workflows/ or
-  docs/REQUIRED-CHECKS.md also has an unedited "Richard merges this." record naming the
+- in rickbacci/grokbot-sync, a pull request that touches playbook/, grokbot/playbook/, checks/,
+  .github/workflows/ or docs/REQUIRED-CHECKS.md also has an unedited "Richard merges this." record naming the
   head, posted strictly after that APPROVE.
 
 VERDICT_LOGIN is rickbacci because every bot, Argus included, posts through that account.
@@ -37,7 +37,7 @@ VERDICT_LOGIN = "rickbacci"
 AUTHOR_EMAIL = "rickbacci@gmail.com"
 RULE_CHECK = "rule-check"
 GROKBOT = "rickbacci/grokbot-sync"
-PROTECTED = ("checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
+PROTECTED = ("playbook/", "grokbot/playbook/", "checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
 BASES = ("main", "master")
 
 
