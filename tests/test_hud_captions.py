@@ -17,25 +17,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, ROOT)
 
+from player import controller  # noqa: E402
 from player.controller import flatten_editions_args  # noqa: E402
-
-
-def _capture_debug():
-    from player import controller
-    try:
-        res = controller.capture(["mpv", "--list-options"], max_bytes=1024 * 1024, timeout=5, text=True, errors="replace")
-        return (res.returncode, "--flatten-editions" in (res.stdout or ""), len(res.stdout or ""), controller._flatten_editions)
-    except Exception as exc:
-        return repr(exc)
-
-
-def _probe_debug():
-    try:
-        res = subprocess.run(["mpv", "--list-options"], capture_output=True, text=True, timeout=10)
-        hits = [line for line in (res.stdout + res.stderr).splitlines() if "flatten" in line]
-        return (res.returncode, hits, len(res.stdout), len(res.stderr))
-    except Exception as exc:
-        return repr(exc)
 
 LUA = os.path.join(ROOT, "player", "scripts", "tv_hud.lua")
 
@@ -142,7 +125,7 @@ class Mpv:
         st = (self.cmd("get_property", "vid"), ("no" if sid in (False, None) else sid), text)
         if st[0] != 2 and self.debug is not None:
             tracks = self.cmd("get_property", "track-list") or []
-            st = st + (self.cmd("get_property", "path"), flatten_editions_args(), _probe_debug(), _capture_debug(), self.debug(),
+            st = st + (self.cmd("get_property", "path"), flatten_editions_args(), self.debug(),
                        [(t["type"], t["id"], t.get("program-id")) for t in tracks])
         return st
 
@@ -180,6 +163,8 @@ class TestHudCaptions(unittest.TestCase):
     def play(self, tower, station=None):
         """Start mpv with the HUD. With a station, play the tower as live TV on it."""
         d = tempfile.mkdtemp(prefix="yagi-cc-run-")
+        # Other tests mock subprocess, which can leave a wrong cached probe answer.
+        controller._flatten_editions = None
         self.addCleanup(shutil.rmtree, d, True)
         env = dict(os.environ, XDG_CONFIG_HOME=os.path.join(d, "config"),
                    XDG_CACHE_HOME=os.path.join(d, "cache"), XDG_RUNTIME_DIR=d)
