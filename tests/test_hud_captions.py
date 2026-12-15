@@ -7,6 +7,7 @@ The real tv_hud.lua runs in headless mpv and is driven through its IPC socket.
 import json
 import os
 import shutil
+import sys
 import socket
 import subprocess
 import tempfile
@@ -14,6 +15,10 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, ROOT)
+
+from player.controller import flatten_editions_args  # noqa: E402
+
 LUA = os.path.join(ROOT, "player", "scripts", "tv_hud.lua")
 
 
@@ -133,18 +138,6 @@ class Mpv:
         return self.state()
 
 
-def _flatten_editions():
-    """mpv 0.42 shows each MPEG-TS program as an edition, one station at a time.
-
-    --flatten-editions lists every station's tracks again, the layout older mpv uses.
-    Older mpv does not know the option and already lists them all.
-    """
-    if not shutil.which("mpv"):
-        return []
-    out = subprocess.run(["mpv", "--list-options"], capture_output=True, text=True).stdout
-    return ["--flatten-editions"] if "flatten-editions" in out else []
-
-
 @unittest.skipUnless(shutil.which("mpv") and shutil.which("ffmpeg"), "no mpv or ffmpeg")
 class TestHudCaptions(unittest.TestCase):
     @classmethod
@@ -186,7 +179,7 @@ class TestHudCaptions(unittest.TestCase):
         self.log_path = os.path.join(d, "mpv.log")
         proc = subprocess.Popen(
             ["mpv", "--no-config", "--vo=null", "--ao=null", "--hwdec=no", "--sub-create-cc-track=yes",
-             "--slang=eng", "--subs-fallback=yes", *_flatten_editions(), f"--script={LUA}", f"--input-ipc-server={sock}", path],
+             "--slang=eng", "--subs-fallback=yes", *flatten_editions_args(), f"--script={LUA}", f"--input-ipc-server={sock}", path],
             env=env, stdout=log, stderr=log,
         )
 

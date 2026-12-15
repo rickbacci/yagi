@@ -155,7 +155,7 @@ class TestPlaybackAndToolsArgv(unittest.TestCase):
             cmd = next(
                 list(call.args[0])
                 for call in popen.call_args_list
-                if call.args and "mpv" in call.args[0]
+                if call.args and "mpv" in call.args[0] and "--list-options" not in call.args[0]
             )
             _assert_clean(self, cmd)
             self.assertTrue(os.path.samefile(cmd[-1], path))
