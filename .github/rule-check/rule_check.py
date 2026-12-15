@@ -2,11 +2,11 @@
 """Playbook rule check for Richard's repos. Standard library only; reads GitHub through the gh CLI.
 
   pr     CI mode, on a pull request and on pull request comments. Checks the rules visible on a
-         pull request: #7, #8 (verdict form only), #9, #10, #12, #17 (branch, author, Kamal),
-         #18, and #20 in grokbot-sync. Exit 0 pass, 1 a rule failed, 2 not checked.
+         pull request: #7, #8 (verdict form only), #9, #10, #13, #19 (branch, author, Kamal),
+         #20, and #22 in grokbot-sync. Exit 0 pass, 1 a rule failed, 2 not checked.
          A flag (#7, #10) is printed but does not fail the run.
-  daily  The daily audit of what CI cannot see: #17 direct or force pushes to main, #8 after the
-         fact, #22 Todoist labels, #14 routine registry and decision logs, #11 marketplace reply
+  daily  The daily audit of what CI cannot see: #19 direct or force pushes to main, #8 after the
+         fact, #16 Todoist labels, #15 routine registry and decision logs, #12 marketplace reply
          and Target commit, and drift of each repo's copies. Writes rule-check-YYYY-MM-DD.md.
 
 No model calls. Read-only on GitHub.
@@ -16,20 +16,21 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BOTS = ("Root", "Argus", "Vera", "Sherlock", "Loki")
-# Rule numbers follow #46 at 2053d4e: 22 rules; the Todoist rule is #22.
+# Rule numbers follow the 24-rule playbook on main (048844a), in bullet order.
 RULE_NAMES = {
     1: "Missed heart-med dose", 2: "How to answer", 3: "Approved plans and asking first",
     4: "Cards", 5: "Who does what", 6: "When to update Richard", 7: "Idea to built",
     8: "Merge gate and Argus verdict", 9: "Reports and signed comments", 10: "Protected-file record",
-    11: "Marketplace reply after a plugin fix", 12: "No done without proof; honest tests",
-    13: "Start from experts", 14: "Scripts, routines, decision logs", 15: "No spending or sign-ups",
-    16: "Gmail and calendar", 17: "GitHub and production", 18: "Bitkey, bank logins, sensitive copies",
-    19: "GitHub is the single source of truth", 20: "Playbook kept current and short",
-    21: "Morning check by a different bot", 22: "Todoist bot labels and parked label",
+    11: "Blast-radius on merge script and check PRs", 12: "Marketplace reply after a plugin fix",
+    13: "No done without proof; honest tests", 14: "Start from experts", 15: "Scripts, routines, decision logs",
+    16: "Todoist bot labels and parked label", 17: "No spending or sign-ups", 18: "Gmail and calendar",
+    19: "GitHub and production", 20: "Bitkey, bank logins, sensitive copies",
+    21: "GitHub is the single source of truth", 22: "Playbook kept current and short",
+    23: "Morning check by a different bot", 24: "Build and Code Audit skills exist",
 }
 GROKBOT = "rickbacci/grokbot-sync"
 DEFAULT_REPOS = ["rickbacci/grokbot-sync", "rickbacci/femdom-hub", "rickbacci/yagi",
-                 "rickbacci/quattrograph", "rickbacci/vroom-and-quack", "rickbacci/pitpurse",
+                 "rickbacci/quattrograph", "rickbacci/vroom-and-quack",
                  "rickbacci/iracing-connector"]
 APP_REPOS = set(DEFAULT_REPOS) - {GROKBOT}
 RULE_11_SINCE = dt.datetime(2026, 12, 15, 2, 16, tzinfo=dt.timezone.utc)
@@ -132,7 +133,29 @@ SKIP_MARKER = re.compile(
     r"@unittest\.skip|\bunittest\.SkipTest\b|pytest\.mark\.skip|pytest\.skip\(|@pytest\.mark\.xfail|"
     r"\bskip\s*\(|\bskip\s+['\"]|\bpending\s*\(|\bxit\s*\(|\bxit\s+['\"]|\bxdescribe\b|\bxcontext\b|"
     r"\b(?:it|describe|test|context)\.only\s*\(|\b(?:it|describe|test)\.skip\s*\(|\bt\.Skip(?:Now)?\(")
-REASON = re.compile(r"\breason\b|\bwhy\b", re.I)
+Q = chr(34)
+QUOTED = re.compile(r"'(?:\\.|[^'\\])*'|" + Q + r"(?:\\.|[^" + chr(92) + Q + r"\\])*" + Q)
+
+
+def fixture_string(line):
+    """True when every skip marker on the line starts inside a string literal (a test fixture).
+    Python lines use the tokenizer's string spans; other lines use quoted spans."""
+    import io, tokenize
+    markers = [m.start() for m in SKIP_MARKER.finditer(line)]
+    if not markers:
+        return False
+    spans = None
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(line).readline))
+        spans = [(t.start[1], t.end[1]) for t in toks if t.type == tokenize.STRING]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        spans = None
+    if not spans:
+        spans = [m.span() for m in QUOTED.finditer(line)]
+    return all(any(a <= pos < b for a, b in spans) for pos in markers)
+
+
+REASON = re.compile(r"(?im)^\s*(?:[-*]\s*)?(?:reason|why)\b[^\n]*?:\s*\S")
 KAMAL_DEPLOY = re.compile(r"\bkamal\s+(deploy|redeploy|setup)\b")
 CODE_PATH = re.compile(r"\.(rb|py|js|mjs|cjs|ts|tsx|jsx|cs|qml|lua|go|rs|css|scss|erb|html)$", re.I)
 NOT_APP_CODE = re.compile(r"(^|/)(docs?|\.github|\.cursor)/|\.(md|txt)$|(^|/)(Gemfile|Rakefile|package\.json|package-lock\.json)$", re.I)
@@ -147,7 +170,18 @@ SECRET_PATTERNS = [
     ("Stripe live key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{20,}")),
     ("Todoist token", re.compile(r"(?i)todoist[_-]?api[_-]?token\s*[:=]\s*['\"]?[0-9a-f]{40}")),
 ]
-PLACEHOLDER = re.compile(r"(?i)example|placeholder|dummy|your[_-]|xxxx|redacted|<[^>]+>|\$\{\{")
+PLACEHOLDER = re.compile(r"(?i)example|placeholder|dummy|your[_-]|xxxx|redacted")
+
+
+def secret_hits(text):
+    """Labels of secrets in text. A placeholder excuses a hit only when it is part of the matched text."""
+    hits = []
+    for label, pat in SECRET_PATTERNS:
+        for m in pat.finditer(text or ""):
+            if not PLACEHOLDER.search(m.group(0)):
+                hits.append(label)
+                break
+    return hits
 
 
 def parse_patch_added(patch):
@@ -208,24 +242,27 @@ def check_pr(ctx, root=Path(".")):
     all_comments = comments + review_comments
 
     # #9 signing
-    if bot_pr:
-        out.append(Result(9, SKIP, "Dependabot pull request; not written by a bot on the team"))
-    else:
-        problems = []
-        if signer(body) is None:
-            problems.append(("the pull request description does not start with a bot's name", pr_url))
-        for c in all_comments:
-            login = (c.get("user") or {}).get("login", "")
-            if login.endswith("[bot]"):
-                continue
-            if signer(c.get("body")) is None:
+    problems, soft = [], []
+    if signer(body) is None and not bot_pr:
+        problems.append(("the pull request description does not start with a bot's name", pr_url))
+    for c in all_comments:
+        login = (c.get("user") or {}).get("login", "")
+        if login.endswith("[bot]"):
+            continue
+        if signer(c.get("body")) is None:
+            if login.lower() == "rickbacci":
+                # Every bot posts as rickbacci, and so does Richard; an unsigned comment there may be his.
+                soft.append(("an unsigned comment by rickbacci (it may be Richard's own comment)", c.get("html_url", "")))
+            else:
                 problems.append((f"a comment by {login} does not start with a bot's name", c.get("html_url", "")))
-        for text, link in [(body, pr_url)] + [(c.get("body"), c.get("html_url", "")) for c in all_comments]:
-            first = strip_leading_html_comments(text).splitlines()[:1]
-            if first and not first[0].startswith("Argus review:") and "Argus review:" in first[0]:
-                problems.append(("a comment has 'Argus review:' but does not start with it", link))
-        out += [Result(9, FAIL, d, l) for d, l in problems] or [
-            Result(9, PASS, f"description and {len(all_comments)} comment(s) start with a bot's name")]
+    for text, link in [(body, pr_url)] + [(c.get("body"), c.get("html_url", "")) for c in all_comments]:
+        first = strip_leading_html_comments(text).splitlines()[:1]
+        if first and not first[0].startswith("Argus review:") and "Argus review:" in first[0]:
+            problems.append(("a comment has 'Argus review:' but does not start with it", link))
+    out += [Result(9, FAIL, d, l) for d, l in problems]
+    out += [Result(9, FLAG, d, l) for d, l in soft]
+    if not problems and not soft:
+        out.append(Result(9, PASS, f"description and {len(all_comments)} comment(s) start with a bot's name"))
 
     # #8 verdict form
     bad, seen = [], 0
@@ -249,7 +286,7 @@ def check_pr(ctx, root=Path(".")):
         else:
             out.append(Result(10, PASS, "no protected files changed"))
 
-    # #12 deleted or weakened tests
+    # #13 deleted or weakened tests
     weak = []
     for f in files:
         name = f["filename"]
@@ -258,14 +295,14 @@ def check_pr(ctx, root=Path(".")):
         if f.get("status") == "removed":
             weak.append(f"test file deleted: {name}")
         for line in parse_patch_added(f.get("patch")):
-            if SKIP_MARKER.search(line):
+            if SKIP_MARKER.search(line) and not fixture_string(line):
                 weak.append(f"skip/pending marker added in {name}: {line.strip()[:80]}")
     if weak and not REASON.search(body):
-        out += [Result(12, FAIL, w + " (the description gives no reason)", pr_url) for w in weak]
+        out += [Result(13, FAIL, w + " (the description gives no reason)", pr_url) for w in weak]
     elif weak:
-        out.append(Result(12, FLAG, "; ".join(weak) + "; the description gives a reason", pr_url))
+        out.append(Result(13, FLAG, "; ".join(weak) + "; the description gives a reason", pr_url))
     else:
-        out.append(Result(12, PASS, "no test files deleted and no skip markers added"))
+        out.append(Result(13, PASS, "no test files deleted and no skip markers added"))
 
     # #7 app code without tests
     if repo in APP_REPOS:
@@ -277,45 +314,50 @@ def check_pr(ctx, root=Path(".")):
         else:
             out.append(Result(7, PASS, "app-code changes come with a test change" if code else "no app code changed"))
 
-    # #17 branch, author, Kamal
+    # #19 branch, author, Kamal
     head_ref = (pr.get("head") or {}).get("ref", "")
     base_ref = (pr.get("base") or {}).get("ref", "")
     probs = []
     if head_ref in ("main", "master") or head_ref == base_ref:
         probs.append(f"head branch is {head_ref}")
+    pr_login = ((pr.get("user") or {}).get("login") or "").lower()
+    if pr_login not in ("rickbacci", "dependabot[bot]"):
+        probs.append(f"pull request opened by {pr_login or 'an unknown user'}, not rickbacci")
+    flags = []
     if not bot_pr:
         for c in commits:
             a = (c.get("commit") or {}).get("author") or {}
             if (a.get("email") or "").lower() != AUTHOR_EMAIL:
-                probs.append(f"commit {c['sha'][:10]} authored by {a.get('name')} <{a.get('email')}>, not {AUTHOR_EMAIL}")
+                flags.append(f"commit {c['sha'][:10]} author email is {a.get('email')}, not {AUTHOR_EMAIL} (hygiene only: emails can be forged)")
     for f in files:
         name = f["filename"]
-        if name.startswith(".github/") or re.search(r"(^|/)(scripts?|bin)/|\.(sh|py|rb|yml|yaml)$", name):
+        if not TEST_PATH.search(name) and (name.startswith(".github/") or re.search(r"(^|/)(scripts?|bin)/|\.(sh|py|rb|yml|yaml)$", name)):
             for line in parse_patch_added(f.get("patch")):
                 if KAMAL_DEPLOY.search(line) and not line.strip().startswith("#"):
                     probs.append(f"adds a Kamal deploy in {name}: {line.strip()[:80]}")
     if probs:
-        out += [Result(17, FAIL, p, pr_url) for p in probs]
+        out += [Result(19, FAIL, p, pr_url) for p in probs]
     else:
-        who = "Dependabot pull request" if bot_pr else f"{len(commits)} commit(s) authored as {AUTHOR_EMAIL}"
-        out.append(Result(17, PASS, f"head branch {head_ref}; {who}; no Kamal deploy added"))
+        who = "Dependabot pull request" if bot_pr else f"opened by {pr_login}"
+        out.append(Result(19, PASS, f"head branch {head_ref}; {who}; no Kamal deploy added"))
+    out += [Result(19, FLAG, f, pr_url) for f in flags]
 
-    # #18 secrets
+    # #20 secrets
     leaks = []
     for f in files:
+        if TEST_PATH.search(f["filename"]):
+            continue  # test files hold fixture strings such as fake key headers
         for line in parse_patch_added(f.get("patch")):
-            for label, pat in SECRET_PATTERNS:
-                if pat.search(line) and not PLACEHOLDER.search(line):
-                    leaks.append((f"possible secret ({label}) added in {f['filename']}", pr_url))
+            for label in secret_hits(line):
+                leaks.append((f"possible secret ({label}) added in {f['filename']}", pr_url))
     for label, text, where in [("description", body, pr_url)] + [
             ("comment", c.get("body") or "", c.get("html_url", "")) for c in all_comments]:
-        for name_, pat in SECRET_PATTERNS:
-            if pat.search(text) and not PLACEHOLDER.search(text):
-                leaks.append((f"possible secret ({name_}) in the pull request {label}", where))
-    out += [Result(18, FAIL, d, l) for d, l in sorted(set(leaks))] or [
-        Result(18, PASS, f"no secrets found in {len(files)} changed file(s)")]
+        for name_ in secret_hits(text):
+            leaks.append((f"possible secret ({name_}) in the pull request {label}", where))
+    out += [Result(20, FAIL, d, l) for d, l in sorted(set(leaks))] or [
+        Result(20, PASS, f"no secrets found in {len(files)} changed file(s)")]
 
-    # #20 playbook length and history notes
+    # #22 playbook length and history notes
     if repo == GROKBOT and any(f["filename"] == "grokbot/playbook/SKILL.md" for f in files):
         pb = Path(root) / "grokbot/playbook/SKILL.md"
         if pb.is_file():
@@ -327,8 +369,8 @@ def check_pr(ctx, root=Path(".")):
             if nlines > 60:
                 probs.append(f"playbook has {nlines} lines; the limit is 60")
             probs += [f'history note at playbook line {n}: "{h}"' for n, h in history_notes(text)]
-            out += [Result(20, FAIL, p, pr_url) for p in probs] or [
-                Result(20, PASS, f"playbook: {len(rules)} rules, {nlines} lines, no history notes")]
+            out += [Result(22, FAIL, p, pr_url) for p in probs] or [
+                Result(22, PASS, f"playbook: {len(rules)} rules, {nlines} lines, no history notes")]
     return out
 
 
@@ -392,12 +434,12 @@ def prs_for_commit(repo, sha):
 
 
 def audit_pushes(repo, branch, since, until):
-    """#17: direct pushes to main (commits with no merged PR) and force pushes."""
+    """#19: direct pushes to main (commits with no merged PR) and force pushes."""
     out = []
     try:
         commits = main_commits_since(repo, branch, since)
     except GhError as e:
-        return [Result(17, NEEDS, f"{repo}: cannot read {branch}: {e}")], []
+        return [Result(19, NEEDS, f"{repo}: cannot read {branch}: {e}")], []
     merged = []
     direct = []
     for c in commits:
@@ -405,7 +447,7 @@ def audit_pushes(repo, branch, since, until):
         try:
             prs = prs_for_commit(repo, sha)
         except GhError as e:
-            out.append(Result(17, NEEDS, f"{repo}: cannot read pull requests for {sha[:10]}: {e}"))
+            out.append(Result(19, NEEDS, f"{repo}: cannot read pull requests for {sha[:10]}: {e}"))
             continue
         base_prs = [p for p in prs if (p.get("base") or {}).get("ref") == branch]
         if base_prs:
@@ -416,21 +458,21 @@ def audit_pushes(repo, branch, since, until):
             direct.append(c)
     for c in direct:
         msg = c["commit"]["message"].splitlines()[0][:70]
-        out.append(Result(17, FAIL, f'{repo}: commit {c["sha"][:10]} on {branch} came from no pull request: "{msg}"',
+        out.append(Result(19, FAIL, f'{repo}: commit {c["sha"][:10]} on {branch} came from no pull request: "{msg}"',
                           f"https://github.com/{repo}/commit/{c['sha']}"))
     acts, err = gh_try(f"repos/{repo}/activity?per_page=100", paginate=True)
     if err:
-        out.append(Result(17, NEEDS, f"{repo}: cannot read repository activity for force pushes: {err}"))
+        out.append(Result(19, NEEDS, f"{repo}: cannot read repository activity for force pushes: {err}"))
     else:
         oldest = min((ts(a["timestamp"]) for a in acts), default=None)
         for a in acts:
             if a.get("activity_type") == "force_push" and a.get("ref") == f"refs/heads/{branch}" and ts(a["timestamp"]) >= since:
-                out.append(Result(17, FAIL, f"{repo}: force push to {branch} at {a['timestamp']}",
+                out.append(Result(19, FAIL, f"{repo}: force push to {branch} at {a['timestamp']}",
                                   f"https://github.com/{repo}/activity"))
         if oldest and oldest > since and len(acts) >= 300:  # GitHub keeps about 300 activity records
-            out.append(Result(17, NEEDS, f"{repo}: activity history starts {iso(oldest)}, after the window start; force pushes before that are not visible"))
+            out.append(Result(19, NEEDS, f"{repo}: activity history starts {iso(oldest)}, after the window start; force pushes before that are not visible"))
     if not any(r.status in (FAIL, NEEDS) for r in out):
-        out.append(Result(17, PASS, f"{repo}: {len(merged)} merge(s) to {branch}, no direct or force pushes"))
+        out.append(Result(19, PASS, f"{repo}: {len(merged)} merge(s) to {branch}, no direct or force pushes"))
     return out, merged
 
 
@@ -469,6 +511,10 @@ def audit_merges(repo, merged):
         verdicts = []
         for cm in comments:
             v = argus_verdict(cm.get("body"))
+            if ((cm.get("user") or {}).get("login") or "").lower() != "rickbacci":
+                continue  # only verdicts from Richard's account count; this blocks outsiders, not other bots
+            if v and v[0] == "APPROVE" and cm.get("updated_at") and ts(cm["updated_at"]) > ts(cm["created_at"]):
+                continue  # an edited APPROVE does not count, as in the merge script
             if v and ts(cm["created_at"]) <= merged_at:
                 verdicts.append((ts(cm["created_at"]), cm.get("id", 0), v, cm.get("html_url", link)))
         if not verdicts:
@@ -485,23 +531,15 @@ def audit_merges(repo, merged):
     return out
 
 
-def audit_comments_signed(repo, since):
-    """#9 outside pull request CI: comments on issues (for example marketplace replies in Richard's repos)."""
-    return []
-
-
-BOT_LABELS = {"root", "argus", "vera", "sherlock", "loki"}
-
-
 def audit_todoist(path):
-    """#22: items created by other bots carry their bot-name label; parked ideas carry the parked label.
+    """#16: items created by other bots carry their bot-name label; parked ideas carry the parked label.
     The JSON is a list of tasks or {"tasks": [...]}, each with labels and a description or content."""
     if not path or not Path(path).is_file():
-        return [Result(22, NEEDS, "no Todoist export: pass --todoist-json FILE (a routine with Todoist access writes it); no Todoist token is available to scripts on the box")]
+        return [Result(16, NEEDS, "no Todoist export: pass --todoist-json FILE (a routine with Todoist access writes it); no Todoist token is available to scripts on the box")]
     try:
         data = json.loads(Path(path).read_text())
     except (OSError, json.JSONDecodeError) as e:
-        return [Result(22, NEEDS, f"cannot read {path}: {e}")]
+        return [Result(16, NEEDS, f"cannot read {path}: {e}")]
     tasks = data.get("tasks", data.get("results", [])) if isinstance(data, dict) else data
     out, checked = [], 0
     for t in tasks:
@@ -512,39 +550,37 @@ def audit_todoist(path):
         if creator and creator != "vera":
             checked += 1
             if creator not in labels:
-                out.append(Result(22, FAIL, f'Todoist item "{t.get("content", "")[:60]}" by {creator.title()} has no {creator.title()} label', t.get("url", path)))
-        if re.search(r"\bparked idea\b", text, re.I) or "parked" in {x for x in labels if x != "parked"}:
-            pass
+                out.append(Result(16, FAIL, f'Todoist item "{t.get("content", "")[:60]}" by {creator.title()} has no {creator.title()} label', t.get("url", path)))
         if t.get("parked_idea") and "parked" not in labels:
             checked += 1
-            out.append(Result(22, FAIL, f'parked idea "{t.get("content", "")[:60]}" has no parked label', t.get("url", path)))
-    return out or [Result(22, PASS, f"{len(tasks)} Todoist item(s) read, {checked} bot or parked item(s) checked: labels present")]
+            out.append(Result(16, FAIL, f'parked idea "{t.get("content", "")[:60]}" has no parked label', t.get("url", path)))
+    return out or [Result(16, PASS, f"{len(tasks)} Todoist item(s) read, {checked} bot or parked item(s) checked: labels present")]
 
 
 def audit_routines(registry, logs_dir, transcripts_dir):
-    """#14: scheduled routines have a registry row with weekly cost; decision logs exist and match the transcript."""
+    """#15: scheduled routines have a registry row with weekly cost; decision logs exist and match the transcript."""
     out = []
     if not registry or not Path(registry).is_file():
-        out.append(Result(14, NEEDS, f"routine registry not found ({registry or 'no path'}): no file lists the scheduled routines, why no trigger fits, and what each costs per week"))
+        out.append(Result(15, NEEDS, f"routine registry not found ({registry or 'no path'}): no file lists the scheduled routines, why no trigger fits, and what each costs per week"))
     else:
         rows = [l for l in Path(registry).read_text().splitlines() if l.strip().startswith("|") and not re.match(r"^\|[\s:-]+\|", l.strip())]
         rows = rows[1:] if rows else []
         bad = [r for r in rows if not re.search(r"\$\s*\d|\d+(\.\d+)?\s*(%|usd|dollars?)", r, re.I)]
         if not rows:
-            out.append(Result(14, NEEDS, f"routine registry {registry} has no rows"))
+            out.append(Result(15, NEEDS, f"routine registry {registry} has no rows"))
         for r in bad:
-            out.append(Result(14, FAIL, f"registry row has no weekly cost: {r.strip()[:90]}", registry))
+            out.append(Result(15, FAIL, f"registry row has no weekly cost: {r.strip()[:90]}", registry))
         if rows and not bad:
-            out.append(Result(14, PASS, f"{len(rows)} registry row(s), each with a weekly cost"))
+            out.append(Result(15, PASS, f"{len(rows)} registry row(s), each with a weekly cost"))
     logs = sorted(Path(logs_dir).glob("*")) if logs_dir and Path(logs_dir).is_dir() else []
     logs = [p for p in logs if p.is_file()]
     if not logs:
-        out.append(Result(14, NEEDS, f"no routine decision log found ({logs_dir or 'no path'}); nothing to compare with the transcript"))
+        out.append(Result(15, NEEDS, f"no routine decision log found ({logs_dir or 'no path'}); nothing to compare with the transcript"))
     else:
         tdir = Path(transcripts_dir) if transcripts_dir else None
         transcripts = "\n".join(p.read_text(errors="replace") for p in sorted(tdir.glob("*.md"))) if tdir and tdir.is_dir() else None
         if transcripts is None:
-            out.append(Result(14, NEEDS, f"{len(logs)} decision log(s) found but no transcript folder ({transcripts_dir})"))
+            out.append(Result(15, NEEDS, f"{len(logs)} decision log(s) found but no transcript folder ({transcripts_dir})"))
         else:
             miss = 0
             for p in logs:
@@ -552,9 +588,9 @@ def audit_routines(registry, logs_dir, transcripts_dir):
                     m = re.search(r"\bpos(?:ition)?\s*[:#]?\s*(\d{3,})\b", line, re.I)
                     if m and m.group(1) not in transcripts:
                         miss += 1
-                        out.append(Result(14, FAIL, f"{p.name} line {n} points to transcript position {m.group(1)}, which is not in the transcript", str(p)))
+                        out.append(Result(15, FAIL, f"{p.name} line {n} points to transcript position {m.group(1)}, which is not in the transcript", str(p)))
             if not miss:
-                out.append(Result(14, PASS, f"{len(logs)} decision log(s) compared with the transcript"))
+                out.append(Result(15, PASS, f"{len(logs)} decision log(s) compared with the transcript"))
     return out
 
 
@@ -564,18 +600,18 @@ def target_commit(body):
 
 
 def audit_marketplace(since):
-    """#11: after a Yagi or Quattrograph fix merges, Root replied on the marketplace issue, signed Root,
+    """#12: after a Yagi or Quattrograph fix merges, Root replied on the marketplace issue, signed Root,
     with the new commit, and the Target commit is that commit."""
     out = []
     issues, err = gh_try(f"repos/{MARKETPLACE}/issues?creator=rickbacci&state=all&per_page=100", paginate=True)
     if err:
-        return [Result(11, NEEDS, f"cannot read marketplace issues: {err}")]
+        return [Result(12, NEEDS, f"cannot read marketplace issues: {err}")]
     for repo, name in PLUGIN_REPOS.items():
         try:
             branch = default_branch(repo)
             commits = main_commits_since(repo, branch, since)
         except GhError as e:
-            out.append(Result(11, NEEDS, f"{repo}: {e}"))
+            out.append(Result(12, NEEDS, f"{repo}: {e}"))
             continue
         mine = [i for i in issues if name.lower() in (i.get("title") or "").lower() and "pull_request" not in i]
         for c in commits:
@@ -586,14 +622,14 @@ def audit_marketplace(since):
             sha = c["sha"].lower()
             cands = [i for i in mine if ts(i["created_at"]) <= merged_at]
             if not cands:
-                out.append(Result(11, NEEDS, f"{repo}: merge {sha[:10]} has no marketplace issue opened before it"))
+                out.append(Result(12, NEEDS, f"{repo}: merge {sha[:10]} has no marketplace issue opened before it"))
                 continue
             issue = max(cands, key=lambda i: i["created_at"])
             link = issue["html_url"]
             # Only merges that answer a review: the issue has a comment from someone other than rickbacci or a bot.
             icomments, err = gh_try(f"repos/{MARKETPLACE}/issues/{issue['number']}/comments?per_page=100", paginate=True)
             if err:
-                out.append(Result(11, NEEDS, f"{link}: cannot read comments: {err}"))
+                out.append(Result(12, NEEDS, f"{link}: cannot read comments: {err}"))
                 continue
             if merged_at < RULE_11_SINCE:
                 continue  # the reply rule started Dec 14, 2026, 9:16 PM ET
@@ -615,10 +651,10 @@ def audit_marketplace(since):
             elif not (sha.startswith(tc) or latest.startswith(tc)):
                 probs.append(f"Target commit is {tc[:10]}, not the merged {sha[:10]}")
             if probs:
-                out.append(Result(11, FAIL, f"{name} #{issue['number']} after merge {sha[:10]}: " + "; ".join(probs), link))
+                out.append(Result(12, FAIL, f"{name} #{issue['number']} after merge {sha[:10]}: " + "; ".join(probs), link))
             else:
-                out.append(Result(11, PASS, f"{name} #{issue['number']}: Root replied with {sha[:10]} and Target commit is {tc[:10]}"))
-    return out or [Result(11, PASS, "no reviewed plugin fix merged in the window")]
+                out.append(Result(12, PASS, f"{name} #{issue['number']}: Root replied with {sha[:10]} and Target commit is {tc[:10]}"))
+    return out or [Result(12, PASS, "no reviewed plugin fix merged in the window")]
 
 
 def sha256(p):
@@ -626,13 +662,15 @@ def sha256(p):
 
 
 def audit_copies(repos, canonical_dir):
-    """Each repo's copy of the rule check and the merge script matches the canonical version here."""
+    """Each repo's copy of the rule check, the merge script and the workflow matches the canonical version here."""
     out = []
-    canon = {"rule_check": Path(canonical_dir) / "rule_check.py", "merge_pr": Path(canonical_dir) / "merge_pr.py"}
+    canon = {"rule_check": Path(canonical_dir) / "rule_check.py", "merge_pr": Path(canonical_dir) / "merge_pr.py",
+             "workflow": Path(canonical_dir) / "caller-rule-check.yml"}
     for repo in repos:
         if repo == GROKBOT:
             continue
-        for kind, path in (("rule_check", ".github/rule-check/rule_check.py"), ("merge_pr", "scripts/merge_pr.py")):
+        for kind, path in (("rule_check", ".github/rule-check/rule_check.py"), ("merge_pr", "scripts/merge_pr.py"),
+                           ("workflow", ".github/workflows/rule-check.yml")):
             if not canon[kind].is_file():
                 continue
             data, err = gh_try(f"repos/{repo}/contents/{path}")
@@ -656,12 +694,13 @@ JUDGMENT = {
     4: "cards live in chat, with no export a script can read",
     5: "routing and handoffs are judged from chat",
     6: "judged from chat",
-    12: "proof and live lookups are judged per job; CI covers only deleted or skipped tests",
-    13: "sources are judged per proposal",
-    15: "spending happens in apps, with no log on the box",
-    16: "Gmail and calendar actions are not logged on the box",
-    19: "partly enforced by the merge script and the gates; whether a playbook PR is Richard's is read from the transcript",
-    21: "the morning cross-check files exist, but whether each bot was checked by a different bot is judged",
+    11: "whether Argus ran blast-radius, and what he found, is in his review text; judged",
+    13: "proof and live lookups are judged per job; CI covers only deleted or skipped tests",
+    14: "sources are judged per proposal",
+    17: "spending happens in apps, with no log on the box",
+    18: "Gmail and calendar actions are not logged on the box",
+    21: "partly enforced by the merge script and the gates; whether a playbook PR is Richard's is read from the transcript",
+    23: "the morning cross-check files exist, but whether each bot was checked by a different bot is judged",
 }
 
 
@@ -675,16 +714,16 @@ def run_daily(args):
         try:
             branch = default_branch(repo)
         except GhError as e:
-            results[17].append(Result(17, NEEDS, f"{repo}: cannot read the repo: {e}"))
+            results[19].append(Result(19, NEEDS, f"{repo}: cannot read the repo: {e}"))
             continue
         r17, merged = audit_pushes(repo, branch, since, now)
-        results[17] += r17
+        results[19] += r17
         results[8] += audit_merges(repo, merged)
     if not results[8]:
         results[8].append(Result(8, PASS, "no pull requests merged in the window"))
-    results[22] += audit_todoist(args.todoist_json)
-    results[14] += audit_routines(args.registry, args.logs_dir, args.transcripts_dir)
-    results[11] += audit_marketplace(since)
+    results[16] += audit_todoist(args.todoist_json)
+    results[15] += audit_routines(args.registry, args.logs_dir, args.transcripts_dir)
+    results[12] += audit_marketplace(since)
     copies = audit_copies(repos, HERE)
 
     def status_of(rs):
@@ -695,16 +734,17 @@ def run_daily(args):
         return PASS
 
     rows, counts = [], {PASS: 0, FAIL: 0, NEEDS: 0, JUDGE: 0}
-    order = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+    order = list(range(1, 25))
     ci_only = {7: "checked in CI on each pull request (flag only)", 9: "checked in CI on each pull request and comment",
                10: "checked in CI on each grokbot-sync pull request (flag only)",
-               18: "secret scan in CI on each pull request", 20: "checked in CI on grokbot-sync pull requests that change the playbook"}
+               20: "secret scan in CI on each pull request", 22: "checked in CI on grokbot-sync pull requests that change the playbook",
+               24: "tests/test_required_skills.py fails CI if the build or code-audit skill is missing"}
     for n in order:
-        if n in JUDGMENT and n not in (12,):
+        if n in JUDGMENT and n != 13:
             rows.append((n, JUDGE, [Result(n, JUDGE, JUDGMENT[n])]))
-        elif n in ci_only and n != 12:
+        elif n in ci_only and n != 13:
             rows.append((n, "checked in CI", [Result(n, PASS, ci_only[n])]))
-        elif n == 12:
+        elif n == 13:
             rows.append((n, "checked in CI", [Result(n, PASS, "CI fails deleted test files or added skip markers without a reason; the rest is judgment")]))
         else:
             rows.append((n, status_of(results[n]), results[n]))
