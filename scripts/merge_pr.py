@@ -8,9 +8,11 @@ Refuses unless all of these hold:
   skipped and neutral do not), and a check run named "rule-check" exists and succeeded;
 - the latest "Argus review:" verdict is an unedited APPROVE whose "Head checked:" line
   names the current head, posted by the login in VERDICT_LOGIN;
-- in rickbacci/grokbot-sync, a pull request that touches checks/, .github/workflows/ or
-  docs/REQUIRED-CHECKS.md also has an unedited "Richard merges this." record naming the
+- in rickbacci/grokbot-sync, a pull request that touches playbook/, grokbot/playbook/, checks/,
+  .github/workflows/ or docs/REQUIRED-CHECKS.md also has an unedited "Richard merges this." record naming the
   head, posted strictly after that APPROVE.
+- right before the merge call, the head and the rickbacci "Argus review:" comments are
+  re-read; a moved head or a changed, edited or new review comment refuses.
 
 VERDICT_LOGIN is rickbacci because every bot, Argus included, posts through that account.
 The login check blocks outsiders, not other bots.
@@ -37,7 +39,7 @@ VERDICT_LOGIN = "rickbacci"
 AUTHOR_EMAIL = "rickbacci@gmail.com"
 RULE_CHECK = "rule-check"
 GROKBOT = "rickbacci/grokbot-sync"
-PROTECTED = ("checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
+PROTECTED = ("playbook/", "grokbot/playbook/", "checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
 BASES = ("main", "master")
 
 
@@ -171,6 +173,7 @@ def decide(repo, number, head):
     ok, detail = checks_state(repo, current)
     lines.append(("checks: " if ok else "REFUSE: checks ") + detail)
     comments = api(f"repos/{repo}/issues/{number}/comments?per_page=100", paginate=True)
+    decide.seen_reviews = review_fingerprint(comments)
     vs = verdicts(comments)
     approve_at = None
     approved = False
@@ -199,6 +202,37 @@ def decide(repo, number, head):
     return (0 if ok and approved and record_ok else 1), lines
 
 
+def review_fingerprint(comments):
+    """Every rickbacci comment starting "Argus review:" or "Richard merges this.",
+    as (id, created, updated, body), in order. The records count too, so a record
+    that is added, edited or removed after it was checked refuses the merge."""
+    out = []
+    for c in comments if isinstance(comments, list) else []:
+        if not isinstance(c, dict) or login_of(c) != VERDICT_LOGIN:
+            continue
+        body = c.get("body")
+        if isinstance(body, str) and body.lstrip("\ufeff \t\r\n").startswith(("Argus review:", RECORD_LINE)):
+            out.append((c.get("id"), c.get("created_at"), c.get("updated_at"), body))
+    return sorted(out, key=lambda x: (str(x[1]), str(x[0])))
+
+
+def recheck_before_merge(repo, number, head, seen_reviews):
+    """(exit, line). Exit 0 only when the head is unchanged and the rickbacci "Argus review:"
+    comments are exactly the ones validated earlier. Exit 2 when GitHub cannot be re-read."""
+    pr = api(f"repos/{repo}/pulls/{number}")
+    now_head = ((pr.get("head") or {}).get("sha") or "") if isinstance(pr, dict) else ""
+    if not HEAD_RE.match(now_head):
+        return 2, "NOT CHECKED: the pull request head cannot be re-read before the merge. Not a pass. Not merged."
+    if now_head.lower() != head.lower():
+        return 1, f"REFUSE: pull request {number} head changed to {now_head} before the merge, not {head}. Not merged."
+    comments = api(f"repos/{repo}/issues/{number}/comments?per_page=100", paginate=True)
+    if not isinstance(comments, list):
+        return 2, "NOT CHECKED: the review comments cannot be re-read before the merge. Not a pass. Not merged."
+    if review_fingerprint(comments) != seen_reviews:
+        return 1, f"REFUSE: a rickbacci Argus review comment or Richard merges this. record changed or appeared after the APPROVE was checked for {head.lower()}. Not merged."
+    return 0, ""
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pr", required=True, type=int)
@@ -224,6 +258,18 @@ def main(argv=None):
     for l in lines:
         print(l)
     if code != 0:
+        print(f"RESULT: REFUSED. {repo}#{a.pr} not merged.")
+        return 1
+    try:
+        code, line = recheck_before_merge(repo, a.pr, a.head, getattr(decide, "seen_reviews", None))
+    except (RuntimeError, json.JSONDecodeError) as e:
+        print(f"NOT CHECKED: GitHub cannot be re-read before the merge ({e}). Not a pass. Not merged.")
+        return 2
+    if code == 2:
+        print(line)
+        return 2
+    if code != 0:
+        print(line)
         print(f"RESULT: REFUSED. {repo}#{a.pr} not merged.")
         return 1
     if a.dry_run:

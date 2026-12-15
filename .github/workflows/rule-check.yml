@@ -2,10 +2,20 @@
 # The script is a copy of rickbacci/grokbot-sync tools/rule_check/rule_check.py at a59f315d282ed0558193ead6a91acd1bee8b05d3.
 # grokbot-sync is private and its Actions access is "none", so other repos cannot call a reusable
 # workflow there or check it out. The daily audit in grokbot-sync checks that this copy matches.
+#
+# The checker runs from the base branch, never from the pull request head: pull_request_target and
+# issue_comment both use the workflow file from the default branch, and the checkout is the default
+# branch. The pull request is read only as data, through the GitHub API. Proposed changes are never
+# checked out or run. Marketplace review, Dec 14, 2026.
 name: Rule check
 
 on:
+  # Transition only: this pull request itself is still checked by the pull_request workflow on its
+  # head, because pull_request_target runs the workflow from the base branch, which does not have it
+  # yet. Remove the pull_request trigger in a follow-up once this is on main.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
+  pull_request_target:
     types: [opened, synchronize, reopened, edited]
   issue_comment:
     types: [created, edited]
@@ -18,13 +28,15 @@ permissions:
 jobs:
   rule-check:
     name: rule-check
-    if: github.event_name == 'pull_request' || github.event.issue.pull_request
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event.issue.pull_request
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', github.event.issue.number) }}
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
       - name: Playbook rule check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/rule-check/rule_check.py pr
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: python3 .github/rule-check/rule_check.py pr --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
