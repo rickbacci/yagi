@@ -43,6 +43,8 @@ jobs:
           command -v qmllint
           command -v ruff
           command -v jq
+      - name: Run developer setup
+        run: bash scripts/dev-setup.sh
       - name: Pre-review check
         run: python3 scripts/pre_review.py
       - name: Run the suite
