@@ -131,6 +131,18 @@ class Mpv:
         return self.state()
 
 
+def _flatten_editions():
+    """mpv 0.42 shows each MPEG-TS program as an edition, one station at a time.
+
+    --flatten-editions lists every station's tracks again, the layout older mpv uses.
+    Older mpv does not know the option and already lists them all.
+    """
+    if not shutil.which("mpv"):
+        return []
+    out = subprocess.run(["mpv", "--list-options"], capture_output=True, text=True).stdout
+    return ["--flatten-editions"] if "flatten-editions" in out else []
+
+
 @unittest.skipUnless(shutil.which("mpv") and shutil.which("ffmpeg"), "no mpv or ffmpeg")
 class TestHudCaptions(unittest.TestCase):
     @classmethod
@@ -172,7 +184,7 @@ class TestHudCaptions(unittest.TestCase):
         self.log_path = os.path.join(d, "mpv.log")
         proc = subprocess.Popen(
             ["mpv", "--no-config", "--vo=null", "--ao=null", "--hwdec=no", "--sub-create-cc-track=yes",
-             "--slang=eng", "--subs-fallback=yes", f"--script={LUA}", f"--input-ipc-server={sock}", path],
+             "--slang=eng", "--subs-fallback=yes", *_flatten_editions(), f"--script={LUA}", f"--input-ipc-server={sock}", path],
             env=env, stdout=log, stderr=log,
         )
 
