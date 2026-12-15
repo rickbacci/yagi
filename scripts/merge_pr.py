@@ -6,6 +6,15 @@ Refuses unless all of these hold:
 - --head is its current head;
 - every check run and commit status on that head succeeded (only "success" counts;
   skipped and neutral do not), and a check run named "rule-check" exists and succeeded;
+- that rule-check result is trusted: its check suite belongs to a workflow run of
+  .github/workflows/rule-check.yml in this repository, triggered by pull_request_target,
+  and both the check run's head_sha and the workflow run's head_sha are the reviewed head.
+  The run's pull_requests list is used only to confirm the pull request number, never the
+  head, because it shows each pull request's current head and is not necessarily the pull
+  request that triggered the run. A rule-check from a pull_request run comes from the pull
+  request's own workflow file, and one from an issue_comment run sits on the default
+  branch's commit, not the pull request head, so neither counts. Marketplace review,
+  Dec 15, 2026;
 - the latest "Argus review:" verdict is an unedited APPROVE whose "Head checked:" line
   names the current head, posted by the login in VERDICT_LOGIN;
 - in rickbacci/grokbot-sync, a pull request that touches playbook/, grokbot/playbook/, checks/,
@@ -104,7 +113,7 @@ def verdicts(comments):
     return found
 
 
-def checks_state(repo, sha):
+def checks_state(repo, sha, number=None):
     """(ok, detail). Only check runs whose head_sha is sha count, and only "success" passes."""
     runs = []
     for page in api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", paginate=True):
@@ -116,12 +125,79 @@ def checks_state(repo, sha):
     bad = [f"{r['name']} ({r.get('status')}/{r.get('conclusion')})" for r in runs
            if r.get("status") != "completed" or r.get("conclusion") != "success"]
     bad += [f"{s['context']} ({s.get('state')})" for s in statuses if s.get("state") != "success"]
-    if not any(r.get("name") == RULE_CHECK for r in runs):
-        bad.append(f"no {RULE_CHECK} run on the head")
     names = [r["name"] for r in runs] + [s["context"] for s in statuses]
     if bad:
         return False, "not green: " + ", ".join(bad)
-    return True, f"{len(names)} check(s) green: " + ", ".join(names)
+    trusted, why = trusted_rule_check(repo, number, sha, runs)
+    if not trusted:
+        return False, why
+    return True, f"{len(names)} check(s) green: " + ", ".join(names) + f"; {why}"
+
+
+RULE_CHECK_PATH = ".github/workflows/rule-check.yml"
+TRUSTED_EVENT = "pull_request_target"
+
+
+def workflow_path(run):
+    path = run.get("path") or ""
+    return path.split("@", 1)[0]
+
+
+def trusted_rule_check(repo, number, sha, runs):
+    """(ok, detail). At least one successful rule-check run on sha must come from the trusted
+    workflow: a pull_request_target run of .github/workflows/rule-check.yml in this repository,
+    linked to this pull request, whose head_sha is the reviewed head."""
+    named = [r for r in runs if r.get("name") == RULE_CHECK]
+    if not named:
+        return False, f"no {RULE_CHECK} run on the head"
+    reasons = []
+    for r in named:
+        if r.get("status") != "completed" or r.get("conclusion") != "success":
+            reasons.append(f"{RULE_CHECK} is {r.get('status')}/{r.get('conclusion')}")
+            continue
+        # Binding to the reviewed head, part 1: the check run itself must be on that head.
+        # checks_state already keeps only check runs on sha; this repeats it explicitly and
+        # refuses a check run that carries no head_sha.
+        check_head = (r.get("head_sha") or "").lower()
+        if check_head != sha.lower():
+            reasons.append(f"{RULE_CHECK} check run is on {check_head or 'an unknown head'}, not the reviewed head {sha.lower()}")
+            continue
+        suite = (r.get("check_suite") or {}).get("id")
+        if not suite:
+            reasons.append(f"{RULE_CHECK} has no check suite, so its workflow run is unknown")
+            continue
+        found = api(f"repos/{repo}/actions/runs?check_suite_id={suite}")
+        wrs = found.get("workflow_runs", []) if isinstance(found, dict) else []
+        wrs = [w for w in wrs if w.get("check_suite_id") == suite]
+        if len(wrs) != 1:
+            reasons.append(f"{RULE_CHECK} check suite {suite} matches {len(wrs)} workflow runs")
+            continue
+        w = wrs[0]
+        event = w.get("event")
+        if event != TRUSTED_EVENT:
+            reasons.append(f"{RULE_CHECK} came from a {event} run, not pull_request_target")
+            continue
+        if workflow_path(w) != RULE_CHECK_PATH:
+            reasons.append(f"{RULE_CHECK} came from {workflow_path(w) or 'an unknown workflow'}, not {RULE_CHECK_PATH}")
+            continue
+        owner = ((w.get("repository") or {}).get("full_name") or "").lower()
+        if owner != repo.lower():
+            reasons.append(f"{RULE_CHECK} workflow run belongs to {owner or 'an unknown repository'}, not {repo}")
+            continue
+        # Binding to the reviewed head, part 2: the workflow run's own head_sha.
+        run_head = (w.get("head_sha") or "").lower()
+        if run_head != sha.lower():
+            reasons.append(f"{RULE_CHECK} workflow run is on {run_head or 'an unknown head'}, not the reviewed head {sha.lower()}")
+            continue
+        # The pull_requests list only confirms the pull request number. Its head SHAs are each
+        # pull request's current head, and GitHub says the list is not necessarily the pull
+        # request that triggered the run, so the list's heads are never compared (Argus, #61).
+        linked = [p for p in (w.get("pull_requests") or []) if isinstance(p, dict) and p.get("number") == number]
+        if not linked:
+            reasons.append(f"{RULE_CHECK} pull_request_target run is not linked to pull request {number}")
+            continue
+        return True, f"{RULE_CHECK} is from the trusted pull_request_target run of {RULE_CHECK_PATH} on the reviewed head"
+    return False, f"no trusted {RULE_CHECK} result on the head: " + "; ".join(reasons)
 
 
 def is_protected(path):
@@ -170,7 +246,7 @@ def decide(repo, number, head):
     if base not in BASES:
         return 1, [f"REFUSE: pull request {number} targets {base}, not main. Not merged."]
     lines = []
-    ok, detail = checks_state(repo, current)
+    ok, detail = checks_state(repo, current, number)
     lines.append(("checks: " if ok else "REFUSE: checks ") + detail)
     comments = api(f"repos/{repo}/issues/{number}/comments?per_page=100", paginate=True)
     decide.seen_reviews = review_fingerprint(comments)
