@@ -19,6 +19,15 @@ sys.path.insert(0, ROOT)
 
 from player.controller import flatten_editions_args  # noqa: E402
 
+
+def _probe_debug():
+    try:
+        res = subprocess.run(["mpv", "--list-options"], capture_output=True, text=True, timeout=10)
+        hits = [line for line in (res.stdout + res.stderr).splitlines() if "flatten" in line]
+        return (res.returncode, hits, len(res.stdout), len(res.stderr))
+    except Exception as exc:
+        return repr(exc)
+
 LUA = os.path.join(ROOT, "player", "scripts", "tv_hud.lua")
 
 
@@ -124,7 +133,7 @@ class Mpv:
         st = (self.cmd("get_property", "vid"), ("no" if sid in (False, None) else sid), text)
         if st[0] != 2 and self.debug is not None:
             tracks = self.cmd("get_property", "track-list") or []
-            st = st + (self.cmd("get_property", "path"), flatten_editions_args(), self.debug(),
+            st = st + (self.cmd("get_property", "path"), flatten_editions_args(), _probe_debug(), self.debug(),
                        [(t["type"], t["id"], t.get("program-id")) for t in tracks])
         return st
 
