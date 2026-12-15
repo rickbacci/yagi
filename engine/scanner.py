@@ -78,7 +78,7 @@ def write_scan_status(status_dict: Dict[str, Any], status_path: Optional[str] = 
         os.replace(tmp, target_path)
     except Exception:
         # Swallowed: Scan progress is written often; a failed write must not stop the scan.
-        log.debug("engine/scanner.py: write_scan_status failed", exc_info=True)
+        log.warning("engine/scanner.py: write_scan_status failed", exc_info=True)
 
 
 def _write_text_atomic(path: str, text: str) -> None:
@@ -410,7 +410,7 @@ class AtscScanner:
                     tuner.close()
             except Exception:
                 # Swallowed: Cleanup in finally must not hide the scan's own result or error.
-                log.debug("engine/scanner.py: closing the tuner failed", exc_info=True)
+                log.warning("engine/scanner.py: closing the tuner failed", exc_info=True)
             if not scan_completed:
                 write_scan_status({
                     "status": "error",

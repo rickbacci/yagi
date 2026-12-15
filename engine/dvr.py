@@ -270,7 +270,7 @@ class DvrSession:
                     time.sleep(0.1)
             except Exception:
                 # Swallowed: The IPC quit can fail when mpv already exited; stop falls back to SIGTERM.
-                log.debug("engine/dvr.py: stop failed", exc_info=True)
+                log.warning("engine/dvr.py: stop failed", exc_info=True)
 
         if not stopped and self.is_active():
             try:

@@ -373,7 +373,7 @@ class Timeshift:
                         return data
         except Exception:
             # Swallowed: Read often while playing; an unreadable state counts as empty.
-            log.debug("engine/timeshift.py: load_state failed", exc_info=True)
+            log.warning("engine/timeshift.py: load_state failed", exc_info=True)
         return {}
 
     @classmethod

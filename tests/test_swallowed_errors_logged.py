@@ -57,7 +57,7 @@ class TestSwallowedErrorsLogged(unittest.TestCase):
         self.assertIsNotNone(rec.exc_info)
         self.assertIs(rec.exc_info[0], __import__("json").JSONDecodeError)
 
-    def test_unreadable_timeshift_state_is_logged_at_debug(self):
+    def test_unreadable_timeshift_state_is_logged_at_warning(self):
         from engine.timeshift import Timeshift
 
         with tempfile.TemporaryDirectory() as d:
@@ -66,11 +66,36 @@ class TestSwallowedErrorsLogged(unittest.TestCase):
                 f.write("{not json")
             from unittest import mock
             with mock.patch("engine.timeshift.TIMESHIFT_ACTIVE_PATH", state):
-                with self.assertLogs("engine.timeshift", level="DEBUG") as cm:
+                with self.assertLogs("engine.timeshift", level="WARNING") as cm:
                     result = Timeshift.load_state()
         self.assertEqual(result, {})
-        self.assertEqual([r.levelname for r in cm.records], ["DEBUG"])
+        self.assertEqual([r.levelname for r in cm.records], ["WARNING"])
         self.assertIsNotNone(cm.records[0].exc_info)
+
+
+    def test_unreadable_timeshift_state_reaches_stderr_with_default_logging(self):
+        """A fresh process with default logging and Yagi's normal setup: the record must be written."""
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "timeshift_active.json")
+            with open(state, "w", encoding="utf-8") as f:
+                f.write("{not json")
+            code = (
+                "import sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import engine.timeshift as t\n"
+                "t.TIMESHIFT_ACTIVE_PATH = sys.argv[2]\n"
+                "print(t.Timeshift.load_state())\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code, ROOT, state],
+                capture_output=True, text=True, timeout=30,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "{}")
+        self.assertIn("engine/timeshift.py: load_state failed", proc.stderr)
 
 
 if __name__ == "__main__":

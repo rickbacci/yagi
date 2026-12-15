@@ -377,7 +377,7 @@ def _clear_player_state_if_running(state_path: Optional[str] = None) -> None:
             update_player_state(False, state_path=target_path)
     except Exception:
         # Swallowed: Polled often; an unreadable state file just counts as not running.
-        log.debug("player/controller.py: _clear_player_state_if_running failed", exc_info=True)
+        log.warning("player/controller.py: _clear_player_state_if_running failed", exc_info=True)
 
 
 def parse_dvb_path(path: Optional[str]) -> Optional[str]:
@@ -518,7 +518,7 @@ def flatten_editions_args() -> List[str]:
             _flatten_editions = res.returncode == 0 and "--flatten-editions" in (res.stdout or "")
         except Exception:
             # Swallowed: With no answer, mpv starts as before, without the flag.
-            log.debug("player/controller.py: probing mpv for --flatten-editions failed", exc_info=True)
+            log.warning("player/controller.py: probing mpv for --flatten-editions failed", exc_info=True)
             _flatten_editions = False
     return ["--flatten-editions"] if _flatten_editions else []
 
@@ -578,7 +578,7 @@ class MpvController:
                 return True
         except Exception:
             # Swallowed: Polled often; a socket that does not answer counts as not running.
-            log.debug("player/controller.py: is_running failed", exc_info=True)
+            log.warning("player/controller.py: is_running failed", exc_info=True)
         if _stated_player_pid_dead():
             try:
                 os.unlink(self.socket_path)
@@ -1140,7 +1140,7 @@ class MpvController:
                 self.proc.wait(timeout=0.2)
             except Exception:
                 # Swallowed: Shutdown continues either way; the process is gone or gets killed later.
-                log.debug("player/controller.py: _wait_until_stopped failed", exc_info=True)
+                log.warning("player/controller.py: _wait_until_stopped failed", exc_info=True)
             self.proc = None
 
     def _drop_play_link(self) -> None:
