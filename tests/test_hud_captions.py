@@ -124,7 +124,7 @@ class Mpv:
         st = (self.cmd("get_property", "vid"), ("no" if sid in (False, None) else sid), text)
         if st[0] != 2 and self.debug is not None:
             tracks = self.cmd("get_property", "track-list") or []
-            st = st + (self.cmd("get_property", "path"), self.debug(),
+            st = st + (self.cmd("get_property", "path"), flatten_editions_args(), self.debug(),
                        [(t["type"], t["id"], t.get("program-id")) for t in tracks])
         return st
 
