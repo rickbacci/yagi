@@ -6,25 +6,41 @@
 # Idempotent. Safe to re-run.
 set -euo pipefail
 
-if [ "$(id -u)" -eq 0 ]; then
-  APT=(apt-get)
-else
-  APT=(sudo -n apt-get)
-fi
+if command -v apt-get >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then
+    APT=(apt-get)
+  else
+    APT=(sudo -n apt-get)
+  fi
 
-"${APT[@]}" update
-"${APT[@]}" install -y \
-  python3 python3-pip luajit psmisc nodejs ffmpeg mpv procps jq \
-  qt6-declarative-dev-tools \
-  qml6-module-qtquick \
-  qml6-module-qtquick-controls \
-  qml6-module-qtquick-layouts \
-  qml6-module-qtquick-window \
-  qml6-module-qtquick-templates \
-  libqt6svg6 \
-  qml6-module-qtqml \
-  qml6-module-qtqml-workerscript \
-  dbus-user-session
+  "${APT[@]}" update
+  "${APT[@]}" install -y \
+    python3 python3-pip luajit psmisc nodejs ffmpeg mpv procps jq \
+    qt6-declarative-dev-tools \
+    qml6-module-qtquick \
+    qml6-module-qtquick-controls \
+    qml6-module-qtquick-layouts \
+    qml6-module-qtquick-window \
+    qml6-module-qtquick-templates \
+    libqt6svg6 \
+    qml6-module-qtqml \
+    qml6-module-qtqml-workerscript \
+    dbus-user-session
+elif command -v pacman >/dev/null 2>&1; then
+  # Arch/Omarchy. These are the Arch packages for the same tools; Qt 6's
+  # qmltestrunner, qmllint, and QML modules ship in qt6-declarative.
+  if [ "$(id -u)" -eq 0 ]; then
+    PACMAN=(pacman)
+  else
+    PACMAN=(sudo -n pacman)
+  fi
+  "${PACMAN[@]}" -S --needed --noconfirm \
+    python python-pip luajit psmisc nodejs ffmpeg mpv procps-ng jq \
+    qt6-declarative qt6-svg dbus
+else
+  echo "scripts/dev-setup.sh needs apt-get (Debian/Ubuntu) or pacman (Arch/Omarchy); neither is on PATH." >&2
+  exit 1
+fi
 
 if [ "$(id -u)" -eq 0 ]; then
   LINK=(ln -sfn)
@@ -70,6 +86,7 @@ import hashlib
 import json
 import platform
 import sys
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -104,6 +121,8 @@ with urllib.request.urlopen(f"https://pypi.org/pypi/ruff/{version}/json", timeou
     urls = [u["url"] for u in json.load(resp)["urls"] if u["filename"] == name]
 if not urls:
     sys.exit(f"PyPI does not list {name}")
+if urllib.parse.urlparse(urls[0]).hostname != "files.pythonhosted.org":
+    sys.exit(f"{name}: refusing download from unexpected host {urls[0]}")
 with urllib.request.urlopen(urls[0], timeout=300) as resp:
     data = resp.read()
 
