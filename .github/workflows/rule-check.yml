@@ -34,4 +34,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
-        run: python3 .github/rule-check/rule_check.py pr --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+          # The head commit this run was started for. Empty on an issue_comment run, which then
+          # checks the pull request's head as read at its start. The checker reads files and commits
+          # at this commit and fails as not checked if the head moves. Marketplace review, Dec 15, 2026.
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/rule-check/rule_check.py pr --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --head "$HEAD_SHA"
