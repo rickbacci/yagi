@@ -20,6 +20,15 @@ sys.path.insert(0, ROOT)
 from player.controller import flatten_editions_args  # noqa: E402
 
 
+def _capture_debug():
+    from player import controller
+    try:
+        res = controller.capture(["mpv", "--list-options"], max_bytes=1024 * 1024, timeout=5, text=True, errors="replace")
+        return (res.returncode, "--flatten-editions" in (res.stdout or ""), len(res.stdout or ""), controller._flatten_editions)
+    except Exception as exc:
+        return repr(exc)
+
+
 def _probe_debug():
     try:
         res = subprocess.run(["mpv", "--list-options"], capture_output=True, text=True, timeout=10)
@@ -133,7 +142,7 @@ class Mpv:
         st = (self.cmd("get_property", "vid"), ("no" if sid in (False, None) else sid), text)
         if st[0] != 2 and self.debug is not None:
             tracks = self.cmd("get_property", "track-list") or []
-            st = st + (self.cmd("get_property", "path"), flatten_editions_args(), _probe_debug(), self.debug(),
+            st = st + (self.cmd("get_property", "path"), flatten_editions_args(), _probe_debug(), _capture_debug(), self.debug(),
                        [(t["type"], t["id"], t.get("program-id")) for t in tracks])
         return st
 
