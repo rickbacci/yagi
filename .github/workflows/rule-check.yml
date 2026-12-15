@@ -1,0 +1,30 @@
+# Playbook rule check on every pull request, and again when a comment is posted or edited.
+# The script is a copy of rickbacci/grokbot-sync tools/rule_check/rule_check.py at f4b59e130f866560028754e7f89cdf6c4d193148.
+# grokbot-sync is private and its Actions access is "none", so other repos cannot call a reusable
+# workflow there or check it out. The daily audit in grokbot-sync checks that this copy matches.
+name: Rule check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  rule-check:
+    name: rule-check
+    if: github.event_name == 'pull_request' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', github.event.issue.number) }}
+      - name: Playbook rule check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/rule-check/rule_check.py pr
