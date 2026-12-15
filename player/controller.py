@@ -3,6 +3,7 @@ Yagi - MPV Player Controller & IPC Manager
 Launches MPV with Wayland hardware decoding, Hyprland window rules, and JSON IPC.
 """
 
+import logging
 import os
 import sys
 import json
@@ -44,6 +45,8 @@ from engine.timeshift import (
     is_timeshift_path,
 )
 from player.transport import Transport
+
+log = logging.getLogger(__name__)
 
 # Dump lock plus lua/lavf can outrun a 3s IPC poll. The flyout treats a
 # non-zero CLI as "TV didn't open" even if mpv is still coming up.
@@ -319,7 +322,8 @@ def update_player_state(
             }, f, indent=2)
         os.replace(tmp, target_path)
     except Exception:
-        pass
+        # Swallowed: Saving now-playing state is best effort; the player keeps running without it.
+        log.warning("player/controller.py: update_player_state failed", exc_info=True)
 
 
 def _stated_player_pid(state_path: Optional[str] = None) -> int:
@@ -372,7 +376,8 @@ def _clear_player_state_if_running(state_path: Optional[str] = None) -> None:
         if data.get("running") is True:
             update_player_state(False, state_path=target_path)
     except Exception:
-        pass
+        # Swallowed: Polled often; an unreadable state file just counts as not running.
+        log.debug("player/controller.py: _clear_player_state_if_running failed", exc_info=True)
 
 
 def parse_dvb_path(path: Optional[str]) -> Optional[str]:
@@ -419,7 +424,8 @@ def load_last_live_channel(state_path: Optional[str] = None) -> str:
                 if isinstance(data, dict):
                     return str(data.get("last_live") or "").strip()
     except Exception:
-        pass
+        # Swallowed: A missing last channel falls back to the first station.
+        log.warning("player/controller.py: load_last_live_channel failed", exc_info=True)
     return ""
 
 
@@ -488,7 +494,8 @@ def load_surf_prefs() -> Dict[str, Any]:
                 if isinstance(data, dict):
                     prefs = data
         except Exception:
-            pass
+            # Swallowed: Unreadable surf prefs fall back to the defaults.
+            log.warning("player/controller.py: load_surf_prefs failed", exc_info=True)
     return prefs
 
 
@@ -533,7 +540,8 @@ class MpvController:
                     data = json.load(f)
                     return data.get("channels", [])
             except Exception:
-                pass
+                # Swallowed: An unreadable channel list falls back to an empty list.
+                log.warning("player/controller.py: _load_channels failed", exc_info=True)
         return []
 
     def is_running(self) -> bool:
@@ -545,7 +553,8 @@ class MpvController:
             if res and res.get("error") == "success":
                 return True
         except Exception:
-            pass
+            # Swallowed: Polled often; a socket that does not answer counts as not running.
+            log.debug("player/controller.py: is_running failed", exc_info=True)
         if _stated_player_pid_dead():
             try:
                 os.unlink(self.socket_path)
@@ -1105,7 +1114,8 @@ class MpvController:
             try:
                 self.proc.wait(timeout=0.2)
             except Exception:
-                pass
+                # Swallowed: Shutdown continues either way; the process is gone or gets killed later.
+                log.debug("player/controller.py: _wait_until_stopped failed", exc_info=True)
             self.proc = None
 
     def _drop_play_link(self) -> None:

@@ -6,6 +6,7 @@ hours on a free tuner and yields to live TV at once. Listings usually
 reach about five hours.
 """
 
+import logging
 import os
 import json
 import re
@@ -16,6 +17,7 @@ from typing import Dict, Any, Optional, List, Callable, Tuple
 from zoneinfo import ZoneInfo
 
 from engine.paths import (
+
     CHANNELS_JSON_PATH,
     GUIDE_HISTORY_PATH,
     GUIDE_JSON_PATH,
@@ -23,6 +25,8 @@ from engine.paths import (
     ensure_private_dir,
     state_lock,
 )
+
+log = logging.getLogger(__name__)
 
 
 def local_zone() -> tzinfo:
@@ -1265,7 +1269,8 @@ def load_guide(guide_path: Optional[str] = None) -> Dict[str, Any]:
             if isinstance(data, dict):
                 return data
         except Exception:
-            pass
+            # Swallowed: An unreadable guide is replaced by the default guide, as before.
+            log.warning("engine/guide.py: load_guide failed", exc_info=True)
     return save_default_guide(target)
 
 

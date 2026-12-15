@@ -4,6 +4,7 @@ Handles background ATSC broadcast recording, hardware tuner leasing,
 active recording tracking, and file lifecycle management.
 """
 
+import logging
 import os
 import re
 import json
@@ -35,6 +36,8 @@ from engine import pool
 from engine.tuner import TunerManager, WORK_ADAPTER
 from engine.enrichment import match_channel
 from engine.guide import _program_span, current_program_title, get_channel_program, load_guide, now_and_next
+
+log = logging.getLogger(__name__)
 
 LIVE_COPY_PY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "live_copy.py")
 
@@ -76,7 +79,8 @@ def load_ui_prefs(prefs_path: Optional[str] = None) -> Dict[str, Any]:
                 if isinstance(data, dict):
                     return data
         except Exception:
-            pass
+            # Swallowed: Unreadable UI prefs fall back to the defaults.
+            log.warning("engine/dvr.py: load_ui_prefs failed", exc_info=True)
     return {}
 
 
@@ -265,7 +269,8 @@ class DvrSession:
                         break
                     time.sleep(0.1)
             except Exception:
-                pass
+                # Swallowed: The IPC quit can fail when mpv already exited; stop falls back to SIGTERM.
+                log.debug("engine/dvr.py: stop failed", exc_info=True)
 
         if not stopped and self.is_active():
             try:
@@ -693,7 +698,8 @@ class DvrManager:
                     elif isinstance(raw, list):
                         channels = raw
             except Exception:
-                pass
+                # Swallowed: An unreadable channel list falls back to matching on an empty list.
+                log.warning("engine/dvr.py: _resolve_channel failed", exc_info=True)
         matched = match_channel(channel_query, channels) if channels else None
         if not matched:
             return channel_query, channel_query, channel_query
