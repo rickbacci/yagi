@@ -10,11 +10,6 @@
 name: Rule check
 
 on:
-  # Transition only: this pull request itself is still checked by the pull_request workflow on its
-  # head, because pull_request_target runs the workflow from the base branch, which does not have it
-  # yet. Remove the pull_request trigger in a follow-up once this is on main.
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
   pull_request_target:
     types: [opened, synchronize, reopened, edited]
   issue_comment:
@@ -28,7 +23,7 @@ permissions:
 jobs:
   rule-check:
     name: rule-check
-    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
