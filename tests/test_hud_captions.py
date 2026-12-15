@@ -114,7 +114,12 @@ class Mpv:
     def state(self):
         sid = self.cmd("get_property", "sid")
         text = (self.cmd("get_property", "sub-text") or "").replace("\n", " / ")
-        return self.cmd("get_property", "vid"), ("no" if sid in (False, None) else sid), text
+        st = (self.cmd("get_property", "vid"), ("no" if sid in (False, None) else sid), text)
+        if st[0] != 2 and getattr(self, "debug", None):
+            tracks = self.cmd("get_property", "track-list") or []
+            st = st + (self.cmd("get_property", "path"), self.debug(),
+                       [(t["type"], t["id"], t.get("program-id")) for t in tracks])
+        return st
 
     def wait_text(self, prefix, timeout=8):
         end = time.time() + timeout
@@ -164,6 +169,7 @@ class TestHudCaptions(unittest.TestCase):
         sock = os.path.join(d, "m.sock")
         log = open(os.path.join(d, "mpv.log"), "w")
         self.addCleanup(log.close)
+        self.log_path = os.path.join(d, "mpv.log")
         proc = subprocess.Popen(
             ["mpv", "--no-config", "--vo=null", "--ao=null", "--hwdec=no", "--sub-create-cc-track=yes",
              "--slang=eng", "--subs-fallback=yes", f"--script={LUA}", f"--input-ipc-server={sock}", path],
@@ -179,6 +185,7 @@ class TestHudCaptions(unittest.TestCase):
                 break
             time.sleep(0.1)
         mpv = Mpv(sock)
+        mpv.debug = lambda: open(self.log_path, encoding="utf-8", errors="replace").read()[-3000:]
         for _ in range(100):
             if mpv.cmd("get_property", "vid") not in (None, "auto"):
                 break
