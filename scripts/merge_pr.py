@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Squash-merge a pull request only when it is safe by the playbook's merge gate.
+
+Refuses unless all of these hold:
+- the pull request is open, not a draft, and targets main (or master);
+- --head is its current head;
+- every check run and commit status on that head succeeded (only "success" counts;
+  skipped and neutral do not), and a check run named "rule-check" exists and succeeded;
+- the latest "Argus review:" verdict is an unedited APPROVE whose "Head checked:" line
+  names the current head, posted by the login in VERDICT_LOGIN;
+- in rickbacci/grokbot-sync, a pull request that touches checks/, .github/workflows/ or
+  docs/REQUIRED-CHECKS.md also has an unedited "Richard merges this." record naming the
+  head, posted strictly after that APPROVE.
+
+VERDICT_LOGIN is rickbacci because every bot, Argus included, posts through that account.
+The login check blocks outsiders, not other bots.
+
+Then runs: gh pr merge N --squash --match-head-commit <head> --author-email rickbacci@gmail.com
+It never pushes, force-pushes or deletes a branch. grokbot-sync keeps checks/merge_pr.py,
+which also deletes the merged branch and updates the read checkout.
+
+Canonical copy: rickbacci/grokbot-sync tools/rule_check/merge_pr.py. Other repos carry it
+as scripts/merge_pr.py.
+
+Usage: python3 scripts/merge_pr.py --pr N --head <40-char sha> [--repo owner/name] [--dry-run]
+Exit 0 merged (or would merge, with --dry-run), 1 refused, 2 not checked (never a pass).
+"""
+import argparse, json, re, subprocess, sys
+from datetime import datetime
+
+TICK = chr(96)
+HEAD_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+ARGUS_LINE = re.compile(r"^Argus review:\s*(.*?)\s*$")
+HEAD_LINE = re.compile(r"^Head checked:\s*" + TICK + r"?([0-9a-fA-F]{40})" + TICK + r"?\s*$")
+RECORD_LINE = "Richard merges this."
+VERDICT_LOGIN = "rickbacci"
+AUTHOR_EMAIL = "rickbacci@gmail.com"
+RULE_CHECK = "rule-check"
+GROKBOT = "rickbacci/grokbot-sync"
+PROTECTED = ("checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
+BASES = ("main", "master")
+
+
+def gh(args):
+    p = subprocess.run(["gh"] + args, capture_output=True, text=True)
+    return p.returncode, p.stdout, p.stderr.strip()
+
+
+def api(path, paginate=False):
+    code, out, err = gh(["api"] + (["--paginate", "--slurp"] if paginate else []) + [path])
+    if code != 0:
+        raise RuntimeError(f"{path}: {err[:200]}")
+    data = json.loads(out or "null")
+    if paginate:
+        flat = []
+        for page in data:
+            flat.extend(page if isinstance(page, list) else [page])
+        return flat
+    return data
+
+
+def when(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def edited(c):
+    created, updated = when(c.get("created_at")), when(c.get("updated_at"))
+    return created is not None and updated is not None and updated > created
+
+
+def body_lines(c):
+    return (c.get("body") or "").replace("\r", "").lstrip("\ufeff \t\n").splitlines()
+
+
+def login_of(c):
+    return ((c.get("user") or {}).get("login") or "").lower()
+
+
+def verdicts(comments):
+    """Verdicts posted by VERDICT_LOGIN, in time order:
+    (created, id, verdict or None, named head or None, url, created datetime).
+    Edited APPROVEs are dropped, as the existing gate does; an edited CHANGES still counts."""
+    found = []
+    for c in comments:
+        if login_of(c) != VERDICT_LOGIN:
+            continue
+        lines = body_lines(c)
+        if not lines or not lines[0].startswith("Argus review:"):
+            continue
+        m = ARGUS_LINE.match(lines[0])
+        v = m.group(1) if m and m.group(1) in ("APPROVE", "CHANGES") else None
+        h = HEAD_LINE.match(lines[1].strip()).group(1).lower() if len(lines) > 1 and HEAD_LINE.match(lines[1].strip()) else None
+        if v == "APPROVE" and edited(c):
+            continue
+        found.append((c.get("created_at", ""), c.get("id", 0), v, h, c.get("html_url", ""), when(c.get("created_at"))))
+    found.sort(key=lambda x: (x[0], x[1]))
+    return found
+
+
+def checks_state(repo, sha):
+    """(ok, detail). Only check runs whose head_sha is sha count, and only "success" passes."""
+    runs = []
+    for page in api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", paginate=True):
+        runs += page.get("check_runs", []) if isinstance(page, dict) else []
+    runs = [r for r in runs if (r.get("head_sha") or sha).lower() == sha.lower()]
+    statuses = api(f"repos/{repo}/commits/{sha}/status").get("statuses", [])
+    if not runs and not statuses:
+        return False, "no CI checks found on the head"
+    bad = [f"{r['name']} ({r.get('status')}/{r.get('conclusion')})" for r in runs
+           if r.get("status") != "completed" or r.get("conclusion") != "success"]
+    bad += [f"{s['context']} ({s.get('state')})" for s in statuses if s.get("state") != "success"]
+    if not any(r.get("name") == RULE_CHECK for r in runs):
+        bad.append(f"no {RULE_CHECK} run on the head")
+    names = [r["name"] for r in runs] + [s["context"] for s in statuses]
+    if bad:
+        return False, "not green: " + ", ".join(bad)
+    return True, f"{len(names)} check(s) green: " + ", ".join(names)
+
+
+def is_protected(path):
+    return any(path.startswith(p) if p.endswith("/") else path == p for p in PROTECTED)
+
+
+def record_state(comments, head, approve_at, paths):
+    """None when an unedited record for head was posted strictly after approve_at, else the refusal."""
+    where = "touches protected files: " + ", ".join(paths) + "."
+    best = None
+    for c in comments:
+        if login_of(c) != VERDICT_LOGIN:
+            continue
+        lines = body_lines(c)
+        if not lines or lines[0] != RECORD_LINE:
+            continue
+        m = HEAD_LINE.match(lines[1].strip()) if len(lines) > 1 else None
+        if not m or m.group(1).lower() != head:
+            best = best or "names a different head"
+            continue
+        created = when(c.get("created_at"))
+        if edited(c):
+            best = "was edited"
+        elif created is None or approve_at is None:
+            return f"REFUSE: {where} The record's time cannot be read. Not merged."
+        elif created > approve_at:
+            return None
+        else:
+            best = "was not posted after the APPROVE"
+    if best:
+        return f"REFUSE: {where} The record {best}. Not merged."
+    return f'REFUSE: {where} The record "{RECORD_LINE}" is missing. Not merged.'
+
+
+def decide(repo, number, head):
+    """(exit, lines). exit 0 means the merge is allowed."""
+    pr = api(f"repos/{repo}/pulls/{number}")
+    current = ((pr.get("head") or {}).get("sha") or "").lower()
+    if current != head.lower():
+        return 1, [f"REFUSE: pull request {number} head is {current}, not {head}. Not merged."]
+    if pr.get("state") != "open" or pr.get("merged"):
+        return 1, [f"REFUSE: pull request {number} is not open. Not merged."]
+    if pr.get("draft"):
+        return 1, [f"REFUSE: pull request {number} is a draft. Not merged."]
+    base = (pr.get("base") or {}).get("ref", "")
+    if base not in BASES:
+        return 1, [f"REFUSE: pull request {number} targets {base}, not main. Not merged."]
+    lines = []
+    ok, detail = checks_state(repo, current)
+    lines.append(("checks: " if ok else "REFUSE: checks ") + detail)
+    comments = api(f"repos/{repo}/issues/{number}/comments?per_page=100", paginate=True)
+    vs = verdicts(comments)
+    approve_at = None
+    approved = False
+    if not vs:
+        lines.append(f'REFUSE: no "Argus review:" comment by {VERDICT_LOGIN} on the pull request.')
+    else:
+        _, _, v, h, url, approve_at = vs[-1]
+        if v != "APPROVE":
+            lines.append(f"REFUSE: the latest Argus verdict is {v or 'not in the right form'} ({url}).")
+        elif h != current:
+            lines.append(f"REFUSE: the latest APPROVE names {h or 'no head'}, not the current head {current} ({url}).")
+        else:
+            lines.append(f"Argus: APPROVE by {VERDICT_LOGIN} names the current head ({url}).")
+            approved = True
+    record_ok = True
+    if repo.lower() == GROKBOT:
+        files = api(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True)
+        paths = sorted({p for f in files for p in (f.get("filename"), f.get("previous_filename")) if p and is_protected(p)})
+        if paths:
+            problem = record_state(comments, current, approve_at if approved else None, paths)
+            if problem:
+                lines.append(problem)
+                record_ok = False
+            else:
+                lines.append("Protected files changed; Richard's record is present.")
+    return (0 if ok and approved and record_ok else 1), lines
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--pr", required=True, type=int)
+    ap.add_argument("--head", required=True)
+    ap.add_argument("--repo", default=None)
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)
+    if not HEAD_RE.match(a.head):
+        print("REFUSE: --head must be the 40-character head sha. Not merged.")
+        return 1
+    repo = a.repo
+    if not repo:
+        code, out, err = gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])
+        if code != 0:
+            print(f"NOT CHECKED: cannot tell the repository ({err}). Not merged.")
+            return 2
+        repo = out.strip()
+    try:
+        code, lines = decide(repo, a.pr, a.head)
+    except (RuntimeError, json.JSONDecodeError) as e:
+        print(f"NOT CHECKED: GitHub cannot be read ({e}). Not a pass. Not merged.")
+        return 2
+    for l in lines:
+        print(l)
+    if code != 0:
+        print(f"RESULT: REFUSED. {repo}#{a.pr} not merged.")
+        return 1
+    if a.dry_run:
+        print(f"RESULT: WOULD MERGE {repo}#{a.pr} at {a.head} (dry run; nothing merged).")
+        return 0
+    code, out, err = gh(["pr", "merge", str(a.pr), "--repo", repo, "--squash",
+                         "--match-head-commit", a.head, "--author-email", AUTHOR_EMAIL])
+    if code != 0:
+        print(f"REFUSE: gh pr merge failed ({err}). Not merged.")
+        return 1
+    print(f"Merged {repo}#{a.pr} at {a.head} (squash).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
