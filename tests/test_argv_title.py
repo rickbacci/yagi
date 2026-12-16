@@ -102,11 +102,17 @@ class TestRecorderArgv(unittest.TestCase):
                 for part in cmd:
                     self.assertNotIn(base, str(part), title)
                 if title and not all(c in "0123456789abcdef" for c in title):
-                    # Only the file names. The folders above them come from the
-                    # test machine (XDG_RUNTIME_DIR, the temp folder) and can
+                    # Every path part, folders included, except XDG_RUNTIME_DIR
+                    # itself: that folder is named by the test machine and can
                     # hold a short title like "X" by chance.
-                    names = " ".join(os.path.basename(str(part).split("=", 1)[-1]) for part in cmd)
-                    self.assertNotIn(title, names)
+                    runtime = os.environ.get("XDG_RUNTIME_DIR", "").rstrip("/")
+                    checked = []
+                    for part in cmd:
+                        text = str(part)
+                        if runtime and runtime in text:
+                            text = text.replace(runtime + "/", "").replace(runtime, "")
+                        checked.append(text)
+                    self.assertNotIn(title, " ".join(checked))
                 dump = next(part.split("=", 1)[1] for part in cmd if str(part).startswith("--stream-dump="))
                 self.assertTrue(dump.startswith("/dev/fd/") or os.path.basename(dump).startswith(".yagi-"))
                 self.assertTrue(os.path.samefile(dump, session.file_path))

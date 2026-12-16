@@ -30,7 +30,7 @@ STATIONS = {1: ((320, 180), 2, 440), 2: ((480, 270), 1, 660), 3: ((640, 360), 6,
 
 
 def _yagi_mpv_options(tmp):
-    """The mpv options launch_file uses for a recording, minus the window, socket and file."""
+    """The mpv options launch_file uses for a recording, with its --script-opts, minus the window, socket and file."""
     from player import controller
     controller._flatten_editions = None
     rec = os.path.join(tmp, "show.ts")
@@ -49,7 +49,7 @@ def _yagi_mpv_options(tmp):
             raise AssertionError("launch_file refused a recording")
     argv = next(list(c.args[0]) for c in popen.call_args_list if c.args and "mpv" in c.args[0])
     argv = argv[argv.index("mpv") + 1:-1]
-    drop = ("--input-ipc-server=", "--log-file=", "--script-opts=", "--hwdec=", "--force-window=")
+    drop = ("--input-ipc-server=", "--log-file=", "--hwdec=", "--force-window=")
     return [a for a in argv if not a.startswith(drop)]
 
 
