@@ -109,8 +109,13 @@ class TestRecorderArgv(unittest.TestCase):
                     checked = []
                     for part in cmd:
                         text = str(part)
-                        if runtime and runtime in text:
-                            text = text.replace(runtime + "/", "").replace(runtime, "")
+                        # Only a path that starts with XDG_RUNTIME_DIR, after
+                        # an "--opt=" prefix if there is one.
+                        prefix, sep, value = text.partition("=")
+                        if not (sep and prefix.startswith("-") and "/" not in prefix):
+                            prefix, sep, value = "", "", text
+                        if runtime and (value == runtime or value.startswith(runtime + "/")):
+                            text = prefix + sep + value[len(runtime):]
                         checked.append(text)
                     self.assertNotIn(title, " ".join(checked))
                 dump = next(part.split("=", 1)[1] for part in cmd if str(part).startswith("--stream-dump="))
