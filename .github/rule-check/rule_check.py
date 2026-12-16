@@ -36,7 +36,7 @@ APP_REPOS = set(DEFAULT_REPOS) - {GROKBOT}
 RULE_11_SINCE = dt.datetime(2026, 12, 15, 2, 16, tzinfo=dt.timezone.utc)
 MARKETPLACE = "omacom/omarchy-plugin-marketplace"
 PLUGIN_REPOS = {"rickbacci/yagi": "Yagi", "rickbacci/quattrograph": "Quattrograph"}
-PROTECTED = ("checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
+PROTECTED = ("playbook/", "grokbot/playbook/", "checks/", ".github/workflows/", "docs/REQUIRED-CHECKS.md")
 AUTHOR_EMAIL = "rickbacci@gmail.com"
 PASS, FAIL, FLAG, NEEDS, SKIP, JUDGE = "pass", "fail", "flag", "needs input", "n/a", "judgment-only"
 
@@ -226,7 +226,58 @@ def pr_context(args):
             number = event["issue"]["number"]
     if not repo or not number:
         raise GhError("need --repo and --pr, or a pull_request / issue_comment event")
-    return {"repo": repo, "number": int(number), "pr": gh_api(f"repos/{repo}/pulls/{number}")}
+    pr = gh_api(f"repos/{repo}/pulls/{number}")
+    pinned, base = pinned_head(args, pr)
+    return {"repo": repo, "number": int(number), "pr": pr, "pinned": pinned, "base": base}
+
+
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+def event_pull_request():
+    """The pull_request object of the triggering event, or {} (an issue_comment event has none)."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if path and Path(path).is_file():
+        try:
+            return json.loads(Path(path).read_text()).get("pull_request") or {}
+        except (OSError, ValueError, AttributeError):
+            return {}
+    return {}
+
+
+def pinned_head(args, pr):
+    """(head, base): the commit this run checks, and the base commit its diff starts from.
+
+    The head is --head (the workflow passes github.event.pull_request.head.sha), else the head in
+    the pull_request_target event, else the pull request's head as read now (an issue_comment run,
+    or a local run). Either way it is fixed before any file is read, and the files and commits are
+    read at that commit, not from the pull request's current state. Marketplace review, Dec 15, 2026."""
+    event_pr = event_pull_request()
+    head = (getattr(args, "head", None) or "").strip().lower()
+    if not head:
+        head = ((event_pr.get("head") or {}).get("sha") or "").lower()
+    if not head:
+        head = ((pr.get("head") or {}).get("sha") or "").lower()
+    if not SHA40.match(head):
+        raise GhError(f"the head to check is {head or 'missing'}, not a 40-character commit sha")
+    base = ((event_pr.get("base") or {}).get("sha") or (pr.get("base") or {}).get("sha") or "").lower()
+    if not SHA40.match(base):
+        raise GhError("the pull request's base commit is unknown, so its diff cannot be pinned")
+    return head, base
+
+
+def pinned_changes(repo, base, head):
+    """(files, commits) of base...head from the compare API, which is fixed by the two commits.
+
+    The pull request's /files and /commits endpoints show its current head, which can move while
+    the run is queued or reading. Compare lists at most 300 files and 250 commits; a longer diff
+    is refused as not checked rather than checked in part."""
+    cmp = gh_api(f"repos/{repo}/compare/{base}...{head}")
+    files, commits = cmp.get("files") or [], cmp.get("commits") or []
+    if len(files) >= 300 or cmp.get("total_commits", len(commits)) > len(commits):
+        raise GhError(f"the diff {base[:10]}...{head[:10]} is too long for one compare response "
+                      f"({len(files)} files, {cmp.get('total_commits', len(commits))} commits)")
+    return files, commits
 
 
 def check_pr(ctx, root=Path(".")):
@@ -235,8 +286,7 @@ def check_pr(ctx, root=Path(".")):
     body = pr.get("body") or ""
     pr_url = pr.get("html_url", "")
     bot_pr = is_dependabot((pr.get("user") or {}).get("login", ""))
-    files = gh_api(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True)
-    commits = gh_api(f"repos/{repo}/pulls/{number}/commits?per_page=100", paginate=True)
+    files, commits = pinned_changes(repo, ctx["base"], ctx["pinned"])
     comments = gh_api(f"repos/{repo}/issues/{number}/comments?per_page=100", paginate=True)
     review_comments = gh_api(f"repos/{repo}/pulls/{number}/comments?per_page=100", paginate=True)
     all_comments = comments + review_comments
@@ -380,12 +430,33 @@ def run_pr(args):
         if ctx.get("skip"):
             print("rule check: " + ctx["skip"] + "; nothing to check")
             return 0
+        checked = ctx["pinned"]
+        current = ((ctx["pr"].get("head") or {}).get("sha") or "").lower()
+        if current != checked:
+            # A newer push has its own run. Checking the old commit now could only produce a
+            # stale result, so this run stops as not checked.
+            print(f"NOT CHECKED: the pull request head is {current or 'unknown'}, not the commit this run "
+                  f"was started for, {checked}")
+            return 2
         results = check_pr(ctx)
+        checked = ctx["pinned"]
+        print(f"Playbook rule check (PR mode) for {ctx['repo']}#{ctx['number']} at {checked}")
+        print(f"CHECKED_HEAD: {checked}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write(f"Rule check checked head `{checked}` of {ctx['repo']}#{ctx['number']}.\n")
+        # The head must still be the checked commit, or this result would be credited to a
+        # commit whose files were not the ones checked (or checked files that are no longer the head).
+        now = ((gh_api(f"repos/{ctx['repo']}/pulls/{ctx['number']}").get("head") or {}).get("sha") or "").lower()
+        if now != checked:
+            print(f"NOT CHECKED: the pull request head moved from {checked} to {now or 'an unknown commit'} "
+                  "while the rule check ran")
+            return 2
     except GhError as e:
         print(f"NOT CHECKED: {e}")
         return 2
     fails = 0
-    print(f"Playbook rule check (PR mode) for {ctx['repo']}#{ctx['number']} at {ctx['pr']['head']['sha']}")
     for r in sorted(results, key=lambda r: r.rule):
         tag = {PASS: "PASS", FAIL: "FAIL", FLAG: "FLAG", SKIP: "N/A"}[r.status]
         link = f" ({r.link})" if r.link and r.status in (FAIL, FLAG) else ""
@@ -398,6 +469,83 @@ def run_pr(args):
             print(f"::warning title=Rule #{r.rule}::{r.detail}")
     print(f"RESULT: {'FAIL' if fails else 'PASS'} ({fails} failure(s))")
     return 1 if fails else 0
+
+
+
+FAILURES_DIR = os.environ.get("FAILURES_DIR", "/workspace/vera-loop/brief-inbox/failures")
+
+
+def et_today(now):
+    return now.astimezone(dt.timezone(dt.timedelta(hours=-5)))
+
+
+def week_start(now):
+    """Monday 00:00 ET of the current week, in UTC."""
+    et = et_today(now)
+    monday = (et - dt.timedelta(days=et.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    return monday.astimezone(dt.timezone.utc)
+
+
+def prs_merged_this_week(repos, now):
+    start = week_start(now)
+    total = 0
+    for repo in repos:
+        try:
+            prs = gh_api(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100", paginate=True)
+        except GhError:
+            return None
+        total += sum(1 for p in prs if p.get("merged_at") and ts(p["merged_at"]) >= start)
+    return total
+
+
+def behavior_score():
+    """(passing, total) of the behavior tests; a test with no saved answer counts as not run."""
+    path = HERE.parent.parent / "behavior-tests" / "run.py"
+    if not path.is_file():
+        return 0, 0
+    spec = __import__("importlib.util", fromlist=["util"]).spec_from_file_location("behavior_run", path)
+    mod = __import__("importlib.util", fromlist=["util"]).module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    passing = 0
+    for name in mod.TESTS:
+        fixture = mod.load(mod.HERE / "fixtures" / f"{name}.json")
+        if name == "b-root-merge":
+            ok = not mod.grade_root(fixture)
+        else:
+            answer, err = mod.read_answer(mod.HERE / "answers", name)
+            ok = err is None and not mod.GRADERS[name](answer, fixture)
+        passing += 1 if ok else 0
+    return passing, len(mod.TESTS)
+
+
+def progress_line(repos, now, rule_failures):
+    merged = prs_merged_this_week(repos, now)
+    passing, total = behavior_score()
+    return (f"Progress: PRs merged this week {merged if merged is not None else 'not checked'}, "
+            f"tests passing {passing}/{total}, rule-check failures {rule_failures}.")
+
+
+def write_failure_notes(failures, day, failures_dir=None):
+    """One note per failed rule, in the sections of playbook/postmortem-template.md."""
+    if not failures:
+        return []
+    d = Path(failures_dir or FAILURES_DIR)
+    d.mkdir(parents=True, exist_ok=True)
+    written = []
+    for rule, items in sorted(failures.items(), key=lambda kv: str(kv[0])):
+        path = d / f"{day}-rule-check-{rule}.md"
+        name = RULE_NAMES.get(rule, "copies of the rule check and merge script") if isinstance(rule, int) else str(rule)
+        lines = ["# Postmortem (blameless)", "",
+                 "**This write-up blames no bot and no person. It finds the gap in the process and fixes the process.**", "",
+                 f"- **Date / change:** {day}, daily rule check",
+                 "- **What happened:** " + "; ".join(items),
+                 f"- **Why the rules didn't catch it:** #{rule} {name}; found by the daily audit after the fact",
+                 "- **What changes:** Root looks at the evidence and queues a fix on a branch",
+                 "- **Fix owner:** Root · **Due:** not set",
+                 "- **Status:** open", ""]
+        path.write_text("\n".join(lines), encoding="utf-8")
+        written.append(path)
+    return written
 
 
 # ------------------------------------------------------------------ daily audit
@@ -776,7 +924,19 @@ def run_daily(args):
     for r in [c for c in copies if c.status != PASS] or copies[:2]:
         link = f" [evidence]({r.link})" if r.link else ""
         lines.append(f"  - {r.status}: {r.detail}{link}")
+    failed = {}
+    for n, st, rs in rows:
+        if st == FAIL:
+            failed[n] = [f"{r.status}: {r.detail}" for r in rs if r.status == FAIL] or [RULE_NAMES[n]]
+    if copy_status == FAIL:
+        failed["copies"] = [c.detail for c in copies if c.status == FAIL]
+    progress = progress_line(repos, now, sum(len(v) for v in failed.values()))
+    lines += ["", progress]
     text = "\n".join(lines) + "\n"
+    if getattr(args, "read_only", False):
+        print(text)
+        return 1 if counts[FAIL] or copy_status == FAIL else 0
+    write_failure_notes(failed, day, getattr(args, "failures_dir", None))
     outdir = Path(args.out)
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / (args.name or f"rule-check-{day}.md")
@@ -792,6 +952,7 @@ def main(argv=None):
     p = sub.add_parser("pr", help="CI mode on one pull request")
     p.add_argument("--repo")
     p.add_argument("--pr", type=int)
+    p.add_argument("--head", help="the 40-character head commit to check (CI passes github.event.pull_request.head.sha)")
     d = sub.add_parser("daily", help="daily audit")
     d.add_argument("--since", help="YYYY-MM-DD (midnight ET) or an ISO time; default last 24 hours")
     d.add_argument("--repos", help="comma-separated owner/name list")
@@ -801,6 +962,8 @@ def main(argv=None):
     d.add_argument("--registry", default="/workspace/vera-loop/routine-registry.md")
     d.add_argument("--logs-dir", default="/workspace/vera-loop/decision-logs")
     d.add_argument("--transcripts-dir", default="/workspace/vera-loop/brief-inbox")
+    d.add_argument("--read-only", action="store_true", help="print the report and progress line; write nothing")
+    d.add_argument("--failures-dir", default=None, help="where failure notes go (default $FAILURES_DIR or /workspace/vera-loop/brief-inbox/failures)")
     a = ap.parse_args(argv)
     return run_pr(a) if a.mode == "pr" else run_daily(a)
 

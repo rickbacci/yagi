@@ -22,7 +22,7 @@ jobs:
     name: arch
     runs-on: ubuntu-latest
     container:
-      image: archlinux:latest
+      image: public.ecr.aws/docker/library/archlinux:latest
     steps:
       - name: Install git
         run: pacman -Sy --noconfirm git
