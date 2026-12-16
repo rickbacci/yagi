@@ -8,6 +8,7 @@ is not a library recording and not dvb:// cache.
 """
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,6 +23,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from engine.procio import capture
 from engine.paths import (
+
     CHANNELS_JSON_PATH,
     FOLLOW_FIFO_PATH,
     FOLLOW_SOCKET_PATH,
@@ -46,6 +48,8 @@ from engine.paths import (
     systemd_user,
     touch_private_file,
 )
+
+log = logging.getLogger(__name__)
 
 FOLLOW_TS_PY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "follow_ts.py")
 TOWER_DUMP_PY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "tower_dump.py")
@@ -368,7 +372,8 @@ class Timeshift:
                     if isinstance(data, dict):
                         return data
         except Exception:
-            pass
+            # Swallowed: Read often while playing; an unreadable state counts as empty.
+            log.warning("engine/timeshift.py: load_state failed", exc_info=True)
         return {}
 
     @classmethod

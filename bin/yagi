@@ -3,6 +3,7 @@
 Yagi - Command Line Interface
 """
 
+import logging
 import os
 import sys
 import argparse
@@ -29,6 +30,8 @@ from engine.paths import (
     state_lock,
 )
 from player.controller import MpvController
+
+log = logging.getLogger(__name__)
 
 
 def apply_stdin(args, fields):
@@ -427,7 +430,8 @@ def load_ui_prefs() -> dict:
                 if isinstance(data, dict):
                     return data
         except Exception:
-            pass
+            # Swallowed: Unreadable UI prefs fall back to the defaults.
+            log.warning("bin/yagi: load_ui_prefs failed", exc_info=True)
     return {}
 
 
@@ -803,7 +807,8 @@ def _grab_guide_if_due():
             from engine.guide import note_guide_failure
             note_guide_failure(str(exc))
         except Exception:
-            pass
+            # Swallowed: Recording the guide failure is best effort; the error is already printed.
+            log.warning("bin/yagi: _grab_guide_if_due failed", exc_info=True)
         return
     print("Guide update started.", flush=True)
 
