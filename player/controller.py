@@ -3,6 +3,7 @@ Yagi - MPV Player Controller & IPC Manager
 Launches MPV with Wayland hardware decoding, Hyprland window rules, and JSON IPC.
 """
 
+import logging
 import os
 import sys
 import json
@@ -44,6 +45,8 @@ from engine.timeshift import (
     is_timeshift_path,
 )
 from player.transport import Transport
+
+log = logging.getLogger(__name__)
 
 # Dump lock plus lua/lavf can outrun a 3s IPC poll. The flyout treats a
 # non-zero CLI as "TV didn't open" even if mpv is still coming up.
@@ -492,6 +495,30 @@ def load_surf_prefs() -> Dict[str, Any]:
     return prefs
 
 
+_flatten_editions: Optional[bool] = None
+
+
+def flatten_editions_args() -> List[str]:
+    """`--flatten-editions` when this mpv knows it, else nothing.
+
+    mpv 0.42 shows each MPEG-TS program as an edition, so a whole-tower file
+    lists only one station's tracks and the HUD cannot switch stations or
+    captions. Flattening lists every station's tracks, as older mpv does.
+    Older mpv exits on the unknown option, so it is passed only when
+    `mpv --list-options` names it. The answer is cached for this process.
+    """
+    global _flatten_editions
+    if _flatten_editions is None:
+        try:
+            res = capture(["mpv", "--list-options"], max_bytes=1024 * 1024, timeout=5, text=True, errors="replace")
+            _flatten_editions = res.returncode == 0 and "--flatten-editions" in (res.stdout or "")
+        except Exception:
+            # Swallowed: With no answer, mpv starts as before, without the flag.
+            log.warning("player/controller.py: probing mpv for --flatten-editions failed", exc_info=True)
+            _flatten_editions = False
+    return ["--flatten-editions"] if _flatten_editions else []
+
+
 def playback_levels(prefs: Optional[Dict[str, Any]] = None) -> tuple:
     """Volume text and mute for a new picture. First run is 100, unmuted."""
     data = load_surf_prefs() if prefs is None else prefs
@@ -867,6 +894,7 @@ class MpvController:
             "--demuxer-lavf-analyzeduration=2",
             "--demuxer-lavf-o=fflags=+genpts+discardcorrupt",
             "--cache=yes",
+            *flatten_editions_args(),
         ]
         stdin = subprocess.DEVNULL
         script_opts = [f"tv_hud-cli={cli_bin}"]
