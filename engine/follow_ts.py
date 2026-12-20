@@ -423,13 +423,11 @@ class TsFollower:
                 file_len = len(buf)
                 if buf and stamp:
                     # A seek or channel change starts a new stretch of stream.
-                    tail = self._captions.flush()
                     self._captions.reset()
-                    buf = tail + mark_discontinuity(buf)
+                    buf = mark_discontinuity(buf)
                 if buf:
+                    self._publish_pos()
                     buf = self._captions.feed(buf)
-                # The caption filter can hold bytes back for a moment; that is not end of file.
-                if file_len:
                     try:
                         if self._out_fd is not None:
                             pending = buf
