@@ -27,6 +27,11 @@ import threading
 import time
 from typing import List, Optional
 
+try:
+    from engine.cc_field import CaptionFieldFilter
+except ImportError:  # run as a script from engine/
+    from cc_field import CaptionFieldFilter
+
 TS_PACKET = 188
 CHUNK = TS_PACKET * 64
 PACE_LEAD_SEC = 3.0
@@ -154,6 +159,7 @@ class TsFollower:
         self._pos_note_t = 0.0
         self._pos_path = cursor_path(sock_path)
         self._break = False
+        self._captions = CaptionFieldFilter()
         self._sock_ino = 0
         self._fifo_ino = 0
 
@@ -416,9 +422,14 @@ class TsFollower:
                             self._break = False
                 file_len = len(buf)
                 if buf and stamp:
-                    buf = mark_discontinuity(buf)
+                    # A seek or channel change starts a new stretch of stream.
+                    tail = self._captions.flush()
+                    self._captions.reset()
+                    buf = tail + mark_discontinuity(buf)
                 if buf:
-                    self._publish_pos()
+                    buf = self._captions.feed(buf)
+                # The caption filter can hold bytes back for a moment; that is not end of file.
+                if file_len:
                     try:
                         if self._out_fd is not None:
                             pending = buf
