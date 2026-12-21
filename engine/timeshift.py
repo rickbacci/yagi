@@ -23,7 +23,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from engine.procio import capture
 from engine.paths import (
-
     CHANNELS_JSON_PATH,
     FOLLOW_FIFO_PATH,
     FOLLOW_SOCKET_PATH,

@@ -126,10 +126,11 @@ class CaptionFieldFilter:
             return
         if st.stage == "triplet":
             if st.triplet_byte == 0:
-                # Valid field 2 (cc_valid set, cc_type 1). Blank it: valid bit
-                # off, type 2 so the low bit stays 0. Type 1 with the valid bit
-                # clear would latch the decoder onto field 2.
-                st.blank_pair = bool((b >> 2) & 1 and (b & 3) == 1)
+                # Field 2 is cc_type 1, valid (0xFD) or filler (0xF9). Blank it:
+                # valid bit off, type 2 so the low bit stays 0. The decoder
+                # latches its field from that low bit before it checks the
+                # valid bit, so a filler field 2 byte still steals the line.
+                st.blank_pair = (b & 3) == 1
                 if st.blank_pair:
                     out[i] = (b & ~0x07) | 0x02
             elif st.blank_pair:

@@ -41,6 +41,19 @@ class TestCaptionFieldFilter(unittest.TestCase):
         field1 = bytes([0xFC, _odd(ord("H")), _odd(ord("I"))])
         self.assertIn(field1, out)
 
+    def test_an_invalid_field2_filler_is_blanked_too(self):
+        """0xF9 is field 2 with the valid bit already clear. It still latches the decoder."""
+        field2 = bytes([0xF9, 0x01, 0x05])
+        field1 = bytes([0xFC, _odd(ord("H")), _odd(ord("I"))])
+        payload = CC_HEADER + bytes([0xC2, 0xFF]) + field2 + field1 + bytes([0xFF])
+        out = CaptionFieldFilter().feed(_packet(payload))
+        self.assertEqual(len(out), TS_PACKET)
+        self.assertNotIn(b"\xf9", out)
+        marker = out.find(bytes([0xFA, 0x00, 0x00]))
+        self.assertGreater(marker, 0)
+        self.assertEqual(out[marker] & 0x07, 0x02)
+        self.assertIn(field1, out)
+
     def test_a_short_leading_junk_chunk_is_held_until_the_boundary_is_known(self):
         blob = b"\x00\x11" + _caption_packet() + _caption_packet()
         filt = CaptionFieldFilter()
