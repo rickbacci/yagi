@@ -5,6 +5,7 @@ Tunes each physical channel and reads PAT, PMT, and the virtual channel table.
 
 import contextlib
 import errno
+import logging
 import os
 import json
 import time
@@ -12,6 +13,8 @@ from typing import List, Dict, Generator, Any, Optional, Callable, Tuple
 from engine import pool
 from engine.tuner import TunerManager
 from engine.paths import CHANNELS_JSON_PATH, MPV_CHANNELS_CONF, SCAN_STATUS_PATH, state_lock
+
+log = logging.getLogger(__name__)
 
 
 RECORDING_BUSY = "Tuner busy: a recording is using it"
@@ -74,7 +77,8 @@ def write_scan_status(status_dict: Dict[str, Any], status_path: Optional[str] = 
             json.dump(payload, f)
         os.replace(tmp, target_path)
     except Exception:
-        pass
+        # Swallowed: Scan progress is written often; a failed write must not stop the scan.
+        log.warning("engine/scanner.py: write_scan_status failed", exc_info=True)
 
 
 def _write_text_atomic(path: str, text: str) -> None:
@@ -405,7 +409,8 @@ class AtscScanner:
                 if tuner is not None:
                     tuner.close()
             except Exception:
-                pass
+                # Swallowed: Cleanup in finally must not hide the scan's own result or error.
+                log.warning("engine/scanner.py: closing the tuner failed", exc_info=True)
             if not scan_completed:
                 write_scan_status({
                     "status": "error",
@@ -459,14 +464,16 @@ class AtscScanner:
             try:
                 _write_text_atomic(target_mpv + ".atsc", conf_text)
             except Exception:
-                pass
+                # Swallowed: The .atsc copy is a convenience; the main channels.conf is already written.
+                log.warning("engine/scanner.py: writing the channels.conf.atsc copy failed", exc_info=True)
 
         if target_json == CHANNELS_JSON_PATH:
             try:
                 from engine.guide import sync_guide_from_channels
                 sync_guide_from_channels(enriched_channels)
             except Exception:
-                pass
+                # Swallowed: A guide sync failure must not undo a finished scan.
+                log.warning("engine/scanner.py: syncing the guide from the scan failed", exc_info=True)
 
     @classmethod
     def commit_discovered(cls, channels: List[Dict[str, Any]], json_path: Optional[str] = None, mpv_path: Optional[str] = None) -> bool:

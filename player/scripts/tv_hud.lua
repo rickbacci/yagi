@@ -533,6 +533,48 @@ local function cycle_audio()
     mp.osd_message(audio_label(pick), 2)
 end
 
+-- Captions. Live TV plays the whole tower, and mpv makes one CC track per
+-- station, so `cycle sub` walks onto other stations' tracks, which stay blank.
+-- A CC track carries its station's program id, the same mapping video and audio use.
+local function subs_for_program(tracks, sid)
+    local list = {}
+    for _, t in ipairs(tracks or {}) do
+        if t.type == "sub" and (not sid or sid <= 0 or t["program-id"] == sid) then
+            list[#list + 1] = t
+        end
+    end
+    return list
+end
+
+-- Captions are off only when sid is "no". Another station's track still means
+-- the viewer asked for captions, so a station change keeps them on.
+local function captions_on()
+    return mp.get_property("sid") ~= "no"
+end
+
+local function shows_own_sub()
+    local cur = mp.get_property_number("sid", -1)
+    for _, t in ipairs(subs_for_program(mp.get_property_native("track-list"), wanted_program())) do
+        if t.id == cur then return true end
+    end
+    return false
+end
+
+-- Put sid on this station's caption track, or on "no" when captions are off.
+-- With no program known, or no track for this station, mpv's choice stands.
+local function sync_sub(on)
+    local sid = wanted_program()
+    if not sid or sid <= 0 then return end
+    if not on then
+        if mp.get_property("sid") ~= "no" then mp.set_property("sid", "no") end
+        return
+    end
+    local own = subs_for_program(mp.get_property_native("track-list"), sid)[1]
+    if own and mp.get_property_number("sid", -1) ~= own.id then
+        mp.set_property_number("sid", own.id)
+    end
+end
+
 -- True once this station's picture track is chosen, or there is nothing to choose.
 -- Stations on one tower keep their own clocks, up to ~25 s apart. A switch while
 -- playing keeps the old clock and holds the new picture that long, so settle
@@ -558,6 +600,8 @@ local function select_program(settle)
         changed = true
     end
     if changed and settle then mp.command("drop-buffers") end
+    -- Keep the caption choice across the switch, on this station's own track.
+    sync_sub(captions_on())
     return vid ~= nil
 end
 local program_pending = false
@@ -1872,7 +1916,13 @@ mp.observe_property("video-params/h", "number", function(_, h)
     set_deint(nil, mp.get_property_native("video-frame-info/interlaced"))
 end)
 mp.add_forced_key_binding("c", "tv_sub_cycle", function()
-    mp.command("cycle sub")
+    local sid = wanted_program()
+    local own = subs_for_program(mp.get_property_native("track-list"), sid)
+    if not sid or sid <= 0 or #own == 0 then
+        mp.command("cycle sub")
+    else
+        sync_sub(not shows_own_sub())
+    end
     show_hud()
 end)
 mp.add_forced_key_binding("a", "tv_audio_cycle", cycle_audio)

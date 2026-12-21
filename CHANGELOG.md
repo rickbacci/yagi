@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10
+
+- Live English captions stay with the picture. A short read that starts off a packet boundary is kept until the boundary is known, instead of being handed to the player unfiltered, and a write to the player that fails parses those bytes again. Field 2 pairs are blanked with the valid bit clear, so the decoder does not treat them as captions and wait for a later cue.
+
 ## 0.1.9
 
 - The checkout no longer includes agent instructions, the Cursor ignore list, or a setup hook. `scripts/dev-setup.sh` remains the explicit opt-in for a developer machine.
