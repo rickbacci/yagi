@@ -163,6 +163,25 @@ class TsFollower:
         self._sock_ino = 0
         self._fifo_ino = 0
 
+    def _abandon_write(self, file_len: int, stamp: bool) -> None:
+        """The bytes were parsed and then not delivered. Parse the retry clean.
+
+        feed() has already consumed this read, including any tail kept for
+        alignment. Rewinding the file without clearing that state feeds the
+        same bytes through a half-finished caption and the decoder misses
+        the English line until a later cue.
+        """
+        self._captions.reset()
+        with self._lock:
+            self.pos = max(0, self.pos - file_len)
+            if stamp:
+                self._break = True
+            if self._fd is not None:
+                try:
+                    os.lseek(self._fd, self.pos, os.SEEK_SET)
+                except OSError:
+                    pass
+
     def _open_dest(self) -> None:
         """Wait for a reader. A blocking open would outlive an unlinked fifo."""
         if not self.dest_fifo:
@@ -229,6 +248,9 @@ class TsFollower:
                         pass
                     self._fd = None
                 self.pos = 0
+                # The next read is a new file. Drop a tail kept for alignment
+                # before it is parsed onto that file.
+                self._break = True
             self._open_file()
 
     def _maybe_reopen(self) -> None:
@@ -428,6 +450,7 @@ class TsFollower:
                 if buf:
                     self._publish_pos()
                     buf = self._captions.feed(buf)
+                if buf:
                     try:
                         if self._out_fd is not None:
                             pending = buf
@@ -440,15 +463,7 @@ class TsFollower:
                             stdout.write(buf)
                             stdout.flush()
                     except (BrokenPipeError, OSError):
-                        with self._lock:
-                            self.pos = max(0, self.pos - file_len)
-                            if stamp:
-                                self._break = True
-                            if self._fd is not None:
-                                try:
-                                    os.lseek(self._fd, self.pos, os.SEEK_SET)
-                                except OSError:
-                                    pass
+                        self._abandon_write(file_len, stamp)
                         if not self.dest_fifo:
                             return
                         if self._out_fd is not None:

@@ -1,16 +1,25 @@
 """Keep CEA-608 field 1 captions readable in the live picture.
 
 Some stations send station data (XDS), not captions, on CEA-608 field 2, and
-send it before field 1 in each frame. mpv's caption decoder shows the first
-field it sees, so on those stations it shows the field 2 data as garbled text
-instead of the field 1 captions.
+send it before field 1 in each frame. mpv's caption decoder latches onto the
+first field it sees, so on those stations it shows the field 2 data, or
+nothing, instead of the field 1 captions. The English line then shows up only
+when the decoder is reset, which on a live broadcast is a later cue, several
+seconds after the words.
 
-This rewrites every field 2 caption pair as a CEA-708 data pair in the bytes
-handed to mpv, so the decoder sees only field 1, the English captions. Each
-pair is rewritten as soon as its first byte is read, so nothing is held back.
+This rewrites every field 2 caption pair in the bytes handed to mpv. The pair
+is marked as CEA-708 padding with the valid bit clear, and its data bytes are
+zeroed, so the decoder does not latch onto field 2 and does not count the
+blank as a loss of caption data. Each pair is rewritten as soon as its first
+byte is read.
 
-Only caption type bits change. Packet sizes, timing, audio and video stay the
-same, and the saved stream on disk is not touched.
+A read shorter than one packet, or shorter than two packets that already
+contains a sync byte we cannot confirm, is kept until the next read can
+prove the packet boundary. Emitting it raw is what let the first field 2
+pair reach the decoder. Two packets is the most that waits, not a timed
+hold. A buffer with no sync byte is not MPEG-TS and is not held. Packet
+sizes, audio, and video stay the same, and the saved stream on disk is
+not touched.
 """
 
 from __future__ import annotations
@@ -27,16 +36,18 @@ class _Stream:
         self.stage = "scan"  # scan, header1, header2, triplet
         self.triplets_left = 0
         self.triplet_byte = 0
+        self.blank_pair = False
 
     def clear(self) -> None:
         self.tail = b""
         self.stage = "scan"
         self.triplets_left = 0
         self.triplet_byte = 0
+        self.blank_pair = False
 
 
 class CaptionFieldFilter:
-    """Rewrites field 2 caption pairs in place; never holds packets back."""
+    """Rewrites field 2 caption pairs in place. Nothing is held for a clock."""
 
     def __init__(self) -> None:
         self.streams: Dict[int, _Stream] = {}
@@ -53,20 +64,26 @@ class CaptionFieldFilter:
             return b""
         start = 0
         if buf[0] != 0x47:
-            sync = self._find_sync(buf)
-            if sync < 0:
-                # Not MPEG-TS: pass it through untouched.
+            # Two sync bytes a packet apart are the proof. A read shorter than
+            # one packet cannot show that yet, and neither can a short buffer
+            # that has a sync byte we cannot confirm. Handing that through
+            # unfiltered is what latches the decoder onto field 2. A buffer
+            # with no sync byte, or a long one that never lines up, is not
+            # MPEG-TS and passes through.
+            sync = self._find_sync(buf) if len(buf) >= TS_PACKET else -1
+            if sync >= 0:
+                start = sync
+            elif len(buf) < TS_PACKET or (len(buf) < TS_PACKET * 2 and b"\x47" in buf):
+                self.carry = buf
+                return b""
+            else:
                 return buf
-            start = sync
         end = start + ((len(buf) - start) // TS_PACKET) * TS_PACKET
         self.carry = buf[end:]
         out = bytearray(buf)
         for off in range(start, end, TS_PACKET):
             self._packet(out, off)
         return bytes(out[:end])
-
-    def flush(self) -> bytes:
-        return b""
 
     @staticmethod
     def _find_sync(buf: bytes) -> int:
@@ -108,12 +125,19 @@ class CaptionFieldFilter:
             st.triplet_byte = 0
             return
         if st.stage == "triplet":
-            if st.triplet_byte == 0 and (b >> 2) & 1 and (b & 3) == 1:
-                # Field 2 pair: mark it as CEA-708 data so the decoder skips it.
-                out[i] = (b & 0xFC) | 0x02
+            if st.triplet_byte == 0:
+                # Valid field 2 (cc_valid set, cc_type 1). Blank it: valid bit
+                # off, type 2 so the low bit stays 0. Type 1 with the valid bit
+                # clear would latch the decoder onto field 2.
+                st.blank_pair = bool((b >> 2) & 1 and (b & 3) == 1)
+                if st.blank_pair:
+                    out[i] = (b & ~0x07) | 0x02
+            elif st.blank_pair:
+                out[i] = 0
             st.triplet_byte += 1
             if st.triplet_byte == 3:
                 st.triplet_byte = 0
+                st.blank_pair = False
                 st.triplets_left -= 1
                 if st.triplets_left == 0:
                     st.stage = "scan"
