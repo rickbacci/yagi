@@ -748,8 +748,9 @@ def target_commit(body):
 
 
 def audit_marketplace(since):
-    """#12: after a Yagi or Quattrograph fix merges, Root replied on the marketplace issue, signed Root,
-    with the new commit, and the Target commit is that commit."""
+    """#12: after a Yagi or Quattrograph fix merges answering a review on a marketplace issue
+    that was open at merge time, Root replied on that issue, signed Root, with the new commit,
+    and the Target commit is that commit. A new release with no open review issue is skipped."""
     out = []
     issues, err = gh_try(f"repos/{MARKETPLACE}/issues?creator=rickbacci&state=all&per_page=100", paginate=True)
     if err:
@@ -768,9 +769,12 @@ def audit_marketplace(since):
                 continue
             merged_at = ts(prs[0]["merged_at"])
             sha = c["sha"].lower()
-            cands = [i for i in mine if ts(i["created_at"]) <= merged_at]
+            # Rule #12 applies only to a merge that answers a review on a marketplace issue
+            # that was still open at merge time. Issues already closed before the merge, and
+            # a later verify issue opened after it, are not that review.
+            cands = [i for i in mine if ts(i["created_at"]) <= merged_at
+                     and not (i.get("closed_at") and ts(i["closed_at"]) < merged_at)]
             if not cands:
-                out.append(Result(12, NEEDS, f"{repo}: merge {sha[:10]} has no marketplace issue opened before it"))
                 continue
             issue = max(cands, key=lambda i: i["created_at"])
             link = issue["html_url"]
