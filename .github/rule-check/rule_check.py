@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BOTS = ("Root", "Argus", "Vera", "Sherlock", "Loki")
-# Rule numbers follow the 24-rule playbook on main (048844a), in bullet order.
+# Rule numbers follow the 25-rule playbook on main, in bullet order.
 RULE_NAMES = {
     1: "Missed heart-med dose", 2: "How to answer", 3: "Approved plans and asking first",
     4: "Cards", 5: "Who does what", 6: "When to update Richard", 7: "Idea to built",
@@ -27,6 +27,7 @@ RULE_NAMES = {
     19: "GitHub and production", 20: "Bitkey, bank logins, sensitive copies",
     21: "GitHub is the single source of truth", 22: "Playbook kept current and short",
     23: "Morning check by a different bot", 24: "Build and Code Audit skills exist",
+    25: "Live Status Pull",
 }
 GROKBOT = "rickbacci/grokbot-sync"
 DEFAULT_REPOS = ["rickbacci/grokbot-sync", "rickbacci/femdom-hub", "rickbacci/yagi",
@@ -886,11 +887,12 @@ def run_daily(args):
         return PASS
 
     rows, counts = [], {PASS: 0, FAIL: 0, NEEDS: 0, JUDGE: 0}
-    order = list(range(1, 25))
+    order = list(range(1, 26))
     ci_only = {7: "checked in CI on each pull request (flag only)", 9: "checked in CI on each pull request and comment",
                10: "checked in CI on each grokbot-sync pull request (flag only)",
                20: "secret scan in CI on each pull request", 22: "checked in CI on grokbot-sync pull requests that change the playbook",
-               24: "tests/test_required_skills.py fails CI if the build or code-audit skill is missing"}
+               24: "tests/test_required_skills.py fails CI if the build or code-audit skill is missing",
+               25: "tools/vera_audit/vera_audit.py flags status answers with no same-turn live pull or no ET fetch time"}
     for n in order:
         if n in JUDGMENT and n != 13:
             rows.append((n, JUDGE, [Result(n, JUDGE, JUDGMENT[n])]))
